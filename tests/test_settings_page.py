@@ -227,7 +227,7 @@ return {lines,translated,fits};
               {id:'large',name:'Large v3',size:'1.1 GB',have:true,progress:null},{id:'small',name:'Small',size:'190 MB',have:false,progress:.42}],...over});
             const shown=()=>[$('wtext').textContent,['winstall','wdownload','wcancel'].filter(b=>!$(b).hidden).join()];
             st.whisper(W({server:false}));
-            const early=rows(); set('speechModel','dictation'); const dictation=rows(), stored=[!$('wstored').hidden,$('wstoredb').textContent];
+            const early=rows(); set('speechModel','speech'); const speech=rows(), stored=[!$('wstored').hidden,$('wstoredb').textContent];
             document.querySelector('[data-k=speechModel] [data-v=whisper]').click(); const whisper=rows();
             const states=[shown()]; st.whisper(W({server:false,installing:true})); states.push(shown());
             st.whisper(W({server:true})); states.push(shown(), [$('wdownload').textContent]);
@@ -237,7 +237,7 @@ return {lines,translated,fits};
             document.querySelector('[data-k=whisperModel]').value='turbo'; document.querySelector('[data-k=whisperModel]').onchange();
             st.whisper(W({error:'Download failed. Check your connection and try again.'})); states.push(shown()); $('wdownload').click();
             const lang=document.querySelector('[data-k=whisperLanguage]'); lang.value='id'; lang.onchange();
-            return [early,dictation,whisper,states,P.whisperLanguage,lang.value,stored,after];""")
+            return [early,speech,whisper,states,P.whisperLanguage,lang.value,stored,after];""")
         self.assertEqual(out['result'], [[False] * 3, [False] * 3, [True] * 3,
             [['Needs whisper.cpp.', 'winstall'], ['Installing whisper.cpp… You can keep using your Mac.', ''], ['Model not downloaded.', 'wdownload'], ['Download 574 MB'], ['Downloading 42%…', 'wcancel'],
              ['Ready. Runs on this Mac.', ''], [True], ['Download failed. Check your connection and try again.', 'wdownload']], 'id', 'id', [True, 'Delete Large v3 · 1.1 GB'], 'speech'])
@@ -300,8 +300,9 @@ return {lines,translated,fits};
         out = self.page("""const state=client=>{st.load({prefs:{client,hotkeyLabel:'⌃⌥Space',dictateHotkeyLabel:'⌃⌥D',dictateMode:'cleanup'}});
             const clean=document.querySelector('[data-k=dictateMode] [data-v=cleanup]');
             return [clean.disabled,$('dictatemodehint').textContent];};
-            return [state('pi'),state('devin'),state('claude')];""")
+            return [state('pi'),state('devin'),state('codex'),state('claude')];""")
         self.assertEqual(out['result'], [[True, 'Clean up needs Claude.'],
+                                         [True, 'Clean up needs Claude.'],
                                          [True, 'Clean up needs Claude.'],
                                          [False, 'Clean up drops fillers, fixes misheard words.']])
 
@@ -322,6 +323,21 @@ return {lines,translated,fits};
             return [scrolled,top,$('apps').classList.contains('on'),document.querySelector('nav button.on')?.dataset.s];""")
         self.assertEqual(out['result'], [True, 0, True, 'account'])
         self.assertIn({'do': 'apps'}, out['posts'])
+
+    def test_smallest_window_shows_every_sidebar_row_and_clips_no_page(self):
+        native = (ROOT / 'Atticus.swift').read_text()
+        width, height = map(int, re.search(r'w\.contentMinSize = NSSize\(width: (\d+), height: (\d+)\)', native[native.index('final class SettingsWindow'):]).groups())
+        out = self.page(f"""const html=document.documentElement;html.style.width=document.body.style.width='{width}px';html.style.height=document.body.style.height='{height}px';
+            st.apps([{{id:'Notes',name:'Notes',icon:'',suggested:true,status:'new'}},{{id:'Mail',name:'Mail',icon:'',suggested:true,status:'new'}}]);
+            st.state({{today:{{asks:140,usd:12.5,secs:3.8,agentCalls:20,agentUsd:4.25}},week:{{asks:140,usd:12.5,secs:3.8}},all:{{asks:140,usd:12.5,secs:3.8}},rules:[],skills:[],plan:{{ok:true,text:'Ready'}}}});
+            const nav=document.querySelector('nav'), out=[];
+            if(nav.scrollHeight>nav.clientHeight) out.push('sidebar '+nav.scrollHeight+' > '+nav.clientHeight);
+            for(const s of [...document.querySelectorAll('main > section')].map(e=>e.id).filter(id=>id!=='find')){{
+              st.tab(s); await tick(350); const edge=$(s).getBoundingClientRect().right+1;
+              for(const e of $(s).querySelectorAll('*')){{const r=e.getBoundingClientRect(); if(r.width&&r.right>edge) out.push(s+': '+(e.id||e.className||e.tagName)+' '+Math.round(r.right-edge));}}
+            }}
+            return out;""")
+        self.assertEqual(out['result'], [])
 
     def test_nix_install_shows_its_real_update_path(self):
         out = self.page("""st.load({prefs:{hotkeyLabel:'⌃⌥Space'},managedUpdates:true,update:'Run nix profile upgrade or nix run again.',version:'1.3.3 · Nix'});
@@ -435,6 +451,45 @@ return {lines,translated,fits};
         self.assertIn('approval', safety)
         self.assertTrue(agents_hidden)
 
+    def test_codex_client_explains_its_plan_and_hides_claude_models(self):
+        out = self.page("""st.load({prefs:{client:'codex',hotkeyLabel:'⌃⌥Space'}});
+            const model=document.querySelector('[data-k=model]').closest('.row');
+            return [$('brainlede').textContent,$('clientwhy').textContent,model.hidden,$('planname').textContent,$('safenote').textContent,$('agentsettings').hidden,$('server').hidden,
+                    document.querySelector('[data-k=client] [data-v=codex]').classList.contains('on')];""")
+        self.assertEqual(out['result'], ['Atticus thinks with Codex, on your ChatGPT plan.', 'Your ChatGPT plan, through the Codex CLI.', True, 'Codex',
+                                         'Every Codex command waits for approval. File-edit, MCP and subagent tools stay off.', True, True, True])
+
+    def test_other_clients_show_their_sign_in_on_the_intelligence_page(self):
+        out = self.page("""st.load({prefs:{client:'codex',hotkeyLabel:'⌃⌥Space'}});
+            st.state({today: use, week: use, all: use, rules: [], skills: [], me: {facts: []}, plan: {ok: false, text: 'Sign in to Codex to start.'}, asks: []});
+            const codex=[$('clientplan').hidden,$('planname2').textContent,$('ptext2').textContent,$('pdot2').classList.contains('bad'),$('pbtn2').style.display];
+            st.load({prefs:{client:'claude',hotkeyLabel:'⌃⌥Space'}});
+            return [...codex,$('clientplan').hidden];""")
+        self.assertEqual(out['result'], [False, 'Codex', 'Sign in to Codex to start.', True, '', True])
+
+    def test_codex_gets_intelligence_modes_and_its_own_model_lists(self):
+        out = self.page("""st.load({prefs:{client:'codex',hotkeyLabel:'⌃⌥Space',routing:'balanced',codexModel:'sol',codexDrawModel:'retired'}});
+            const row=k=>document.querySelector(`[data-k=${k}]`).closest('.row'), sel=k=>document.querySelector(`select[data-k=${k}]`);
+            const unlisted=[row('codexModel').hidden,row('codexDrawModel').hidden,!row('routing').hidden];
+            st.codexModels({list:[]}); unlisted.push(row('codexModel').hidden,row('codexDrawModel').hidden);
+            st.codexModels({list:[{slug:'sol',name:'Sol'},{slug:'astra',name:'Astra'}]});
+            const shown=['routing','modelSuggestions','codexModel','codexDrawModel','model','drawModel'].map(k=>!row(k).hidden);
+            const picked=[sel('codexModel').value,sel('codexDrawModel').value,[...sel('codexModel').options].map(o=>o.textContent),$('routingwhy').textContent];
+            sel('codexDrawModel').value='astra'; sel('codexDrawModel').dispatchEvent(new Event('change'));
+            document.querySelector('[data-k=routing] [data-v=capable]').click();
+            const capable=[$('routingwhy').textContent,row('codexDrawModel').classList.contains('dim'),!row('codexModel').classList.contains('dim')];
+            st.load({prefs:{client:'pi',hotkeyLabel:'⌃⌥Space'}});
+            return {unlisted,shown,picked,capable,pi:[$('models').hidden,row('codexModel').hidden]};""")
+        r = out['result']
+        self.assertEqual(r['unlisted'], [True, True, True, True, True])   # no list (yet, or a missing cache): no picker, Intelligence modes still shown
+        self.assertEqual(out['posts'].count({'do': 'codexModels'}), 1)   # asked once, when Codex's rows first show
+        self.assertEqual(r['shown'], [True, True, True, True, False, False])   # Claude's Sonnet/Opus rows stay hidden
+        self.assertEqual(r['picked'], ['sol', '', ['Codex default', 'Sol', 'Astra'], 'Low effort for quick asks; medium otherwise.'])
+        self.assertEqual(r['capable'], ['High effort for everything. Highest plan use.', True, True])
+        self.assertEqual(r['pi'], [True, True])
+        sets = [p for p in out['posts'] if isinstance(p, dict) and p.get('do') == 'set']
+        self.assertEqual(sets, [{'do': 'set', 'k': 'codexDrawModel', 'v': 'astra'}, {'do': 'set', 'k': 'routing', 'v': 'capable'}])
+
     def test_stale_server_models_cannot_change_the_current_model(self):
         out = self.page("""P.apiBase='server-b'; P.apiKey='key-b';
             st.models({base:'server-b',key:'key-b',list:['b']});
@@ -485,6 +540,33 @@ return {lines,translated,fits};
         self.assertIn('3 from Contacts', one); self.assertIn('Allow Mail in Automation', one)
         self.assertIn('Allow Contacts and Mail in Automation', both)
         self.assertIn({'do': 'automation'}, out['posts'])
+
+    def test_ai_import_waits_for_the_answer_shows_it_and_adds_one_undoable_batch(self):
+        out = self.page("""st.tab('memory'); $('aiOpen').click();
+            const picking = !$('aiImport').hidden && !$('aiPick').hidden;
+            document.querySelector('[data-ai=claude]').click(); const waiting = $('aiText').textContent;
+            st.aiImport({phase:'preview', facts:[{category:'people', kind:'sister', value:'Maya'}, {category:'notes', kind:'plan', value:'Trip in March'}]});
+            const preview = [$('aiText').textContent, $('aiFacts').textContent, $('aiAdd').hidden];
+            $('aiAdd').click(); st.aiImport({phase:'added', ids:['a1', 'a2']});
+            const added = [$('aiImport').hidden, $('noticetext').textContent]; $('noticebtn').click();
+            $('aiOpen').click(); document.querySelector('[data-ai=gemini]').click(); st.aiImport({phase:'preview', facts:[]});
+            const nothing = [$('aiText').textContent, $('aiAdd').hidden, $('aiCancel').textContent]; $('aiCancel').click();
+            const closed = $('aiImport').hidden;
+            $('aiOpen').click(); document.querySelector('[data-ai=chatgpt]').click(); st.aiImport({phase:'preview', facts:[{category:'notes', kind:'note', value:'Cello'}]});
+            $('aiAdd').click(); $('aiCancel').click(); st.aiImport({phase:'added', ids:['a3']});
+            return {picking, waiting, preview, added, nothing, closed, late: $('noticetext').textContent};""")
+        r = out['result']
+        self.assertTrue(r['picking'])
+        self.assertEqual(r['waiting'], 'Paste it, send, then copy the answer.')
+        self.assertEqual(r['preview'], ['Add 2 details from Claude?', 'sister: MayaPeopleplan: Trip in MarchNotes', False])
+        self.assertEqual(r['added'], [True, 'Added 2 details from Claude.'])
+        self.assertEqual(r['nothing'], ['Gemini shared nothing new.', True, 'Done'])
+        self.assertTrue(r['closed'])
+        self.assertEqual(r['late'], 'Added 1 detail from ChatGPT.')   # closed while adding: Undo is still offered
+        self.assertIn({'do': 'aiImport', 'source': 'claude'}, out['posts'])
+        self.assertIn({'do': 'aiImportAdd'}, out['posts'])
+        self.assertIn({'do': 'aiImportUndo', 'ids': ['a1', 'a2']}, out['posts'])
+        self.assertIn({'do': 'aiImportCancel'}, out['posts'])
 
     def test_import_read_failure_offers_retry_without_false_permission_action(self):
         out = self.page("""st.profileImport({errors:['contacts','mail'],errorReasons:{contacts:'read',mail:'automation'},counts:{}});

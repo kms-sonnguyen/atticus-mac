@@ -5,7 +5,7 @@
 /*TOKENS*/
   :root {
     color-scheme: light dark;
-    /* motion: the same tokens in every page and in Atticus.swift's Motion (Plip's ease and Island spring, MIT, LICENSE-Plip) */
+    /* motion: the same tokens in every page and in Atticus.swift's Motion (Plip's ease and Island spring, MIT, licenses/Plip.txt) */
     --t-fast: 120ms; --t-base: 200ms; --t-slow: 280ms; --ease: cubic-bezier(.32,.72,0,1);
     --spring: linear(0, .057, .184, .334, .48, .61, .717, .801, .865, .912, .946, .969, .984, .993, .999, 1.002, 1);
     --hover: color-mix(in srgb, var(--fg) 4%, var(--card)); --lift: .96;   /* --hover is opaque: floating row actions mask text with it */
@@ -59,22 +59,22 @@
   body.reduce .flash { animation-name:flash!important; }
 
   /* sidebar */
-  nav { position: relative; width: 208px; flex: none; padding: 46px 10px 14px; box-sizing: border-box; background: var(--side);
+  nav { position: relative; width: 208px; flex: none; padding: 44px 10px 12px; box-sizing: border-box; background: var(--side);
     box-shadow: inset -.5px 0 0 var(--line); display: flex; flex-direction: column; gap: 1px; overflow-y: auto; }
-  nav > * { flex-shrink: 0; }   /* a short window scrolls the sidebar instead of squashing it */
-  .me { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; }
+  nav > * { flex-shrink: 0; }   /* every row fits the window's smallest height (Atticus.swift's contentMinSize); shorter scrolls, never squashes */
+  .me { display: flex; align-items: center; gap: 10px; padding: 4px 8px 12px; }
   .me img { width: 38px; height: 38px; }
   .me b { display: block; font: 600 14px system-ui; } .me span { color: var(--fg3); font-size: 11px; }
-  nav .grp { padding: 16px 8px 5px; font: 600 10.5px system-ui; letter-spacing: .08em; text-transform: uppercase; color: var(--fg3); }
-  nav button { all: unset; position: relative; flex-shrink: 0; display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 8px; border-radius: 8px;
+  nav .grp { padding: 14px 8px 4px; font: 600 10.5px system-ui; letter-spacing: .08em; text-transform: uppercase; color: var(--fg3); }
+  nav button { all: unset; position: relative; flex-shrink: 0; display: flex; align-items: center; gap: 9px; height: 28px; padding: 0 8px; border-radius: 8px;
     font-size: 13px; color: var(--fg); transition: background var(--t-fast); }
   nav button:not(.on):hover { background: color-mix(in srgb, var(--sel) 50%, transparent); }   /* fainter than #navsel: hover never reads as the current page */
   nav button.on { font-weight: 500; }
   nav button:focus-visible { outline: 2px solid rgba(var(--blue-rgb),.5); }
   /* the current page: one soft pill that slides between items, with an accent tick */
-  #navsel { position: absolute; top: 0; left: 10px; right: 10px; height: 30px; border-radius: 8px; pointer-events: none; opacity: 0;
+  #navsel { position: absolute; top: 0; left: 10px; right: 10px; height: 28px; border-radius: 8px; pointer-events: none; opacity: 0;
     background: var(--sel); box-shadow: inset 0 0 0 .5px var(--line); transition: transform var(--t-slow) var(--spring), opacity var(--t-base); }
-  #navsel::before { content: ""; position: absolute; left: 0; top: 8px; width: 3px; height: 14px; border-radius: 2px; background: var(--accent); }
+  #navsel::before { content: ""; position: absolute; left: 0; top: 7px; width: 3px; height: 14px; border-radius: 2px; background: var(--accent); }
   .ni { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; flex: none; }
   .ni svg { width: 14px; height: 14px; fill: none; stroke: rgb(var(--white-rgb)); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
   nav .spacer { flex: 1; min-height: 12px; }
@@ -121,7 +121,7 @@
   .row .t { flex: 1; min-width: 0; } .row .t b { display: block; font-weight: 500; }
   .row:has(> .seg) { flex-wrap: wrap; } .row:has(> .seg) > .t { min-width: 150px; }   /* a long translated choice drops below its text instead of squeezing it */
   .row .t span { display: block; color: var(--fg3); font-size: 12px; margin-top: 1px; line-height: 1.35; }
-  #routingwhy { flex-basis: 100%; color: var(--fg3); font-size: 12px; line-height: 1.35; }
+  #routingwhy { flex-basis: 100%; margin-top: -6px; color: var(--fg3); font-size: 12px; line-height: 1.35; }   /* reads with its choice, not as a row of its own */
   .info { display: inline-grid; place-items: center; width: 11px; height: 11px; margin-left: 2px; vertical-align: -1px; border-radius: 50%;
     box-shadow: inset 0 0 0 1px currentColor; font: 600 8px/1 -apple-system, system-ui; font-style: normal; cursor: help; }   /* the rare detail, on hover */
 
@@ -195,6 +195,7 @@
   .stat small, .dstats small { color: var(--fg3); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; font-weight: 600; }
   .stat b, .dstats b { display: block; font: 600 24px system-ui; letter-spacing: -.02em; margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
   .stat span, .dstats span { color: var(--fg2); font-size: 12px; }
+  .stat span span { display: block; line-height: 1.45; font-variant-numeric: tabular-nums; }   /* one fact a line, not a ragged wrap */
   /* dictation: one card, four numbers split by hairlines */
   .dstats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .dstats > div { padding: 14px 16px 13px; min-width: 0; }
@@ -246,8 +247,8 @@
   .field::placeholder, textarea::placeholder { color: var(--fg3); }
   textarea.field { text-align: left; resize: none; height: 56px; line-height: 1.4; padding: 0; font: 13px system-ui; }
   .count { color: var(--fg3); font-size: 11px; font-variant-numeric: tabular-nums; flex: none; }
-  .profile-head { display:flex;align-items:center;justify-content:space-between;gap:12px;margin:30px 2px 9px; }
-  .profile-head h3 { margin:0; }
+  .profile-head { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin:30px 2px 9px; }
+  .profile-head h3 { margin:0; } .profile-head .wacts { flex:0 1 auto;flex-wrap:wrap; }
   .profile-category { overflow:hidden; }
   .profile-category + .profile-category { box-shadow:inset 0 .5px 0 var(--line); }
   .profile-category summary { list-style:none;display:flex;align-items:center;gap:10px;min-height:44px;padding:0 14px;cursor:pointer; }
@@ -262,6 +263,9 @@
   .source-pill { color:var(--fg2);background:var(--sel);border-radius:9px;padding:2px 7px;font-size:10.5px;white-space:nowrap; }
   .profile-add { margin-left:24px; }
   .profile-sources { display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 4px 0; }
+  #aiImport { margin-bottom:12px; }
+  #aiFacts { max-height:264px;overflow-y:auto; } #aiFacts > .row { min-height:36px;padding:7px 14px;box-shadow:inset 0 .5px 0 var(--line); }
+  #aiFacts .t { overflow-wrap:anywhere; } #aiFacts .row > span { color:var(--fg3);font-size:11.5px;flex:none; }
   #profileStatus { color:var(--fg3);font-size:11.5px;line-height:1.4; } #profileStatus:not(:empty) { margin-top:6px; } #profileStatus .btn { margin:6px 0 0;display:inline-flex;align-items:center; }
 
   .status { display: flex; align-items: center; gap: 8px; }
@@ -277,7 +281,8 @@
   .search { flex: 1; height: 28px; padding: 0 10px; border: 0; border-radius: 7px; font: 13px system-ui; color: var(--fg); outline: 0;
     background: var(--ctl); box-shadow: inset 0 0 0 .5px var(--line), 0 1px 1px rgba(var(--black-rgb),.05); }
   .search:focus { box-shadow: inset 0 0 0 .5px var(--line), 0 0 0 3px rgba(var(--blue-rgb),.35); }
-  .appbar .btn { height: 28px; } .appbar .seg { align-self: center; }
+  .appbar .btn { height: 28px; } .appbar .seg { align-self: center; } .appbar .search { min-width: 0; }   /* the field gives way, so Allow stays in the window */
+  #appsback { margin-bottom: 14px; }
   .btn.stop { background: rgb(var(--red-rgb)); } .btn:disabled { opacity: .45; pointer-events: none; }
   h3 .all { all: unset; float: right; color: var(--accent); text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 11.5px; cursor: pointer; }
   .app { min-height: 46px; cursor: pointer; } .app img { width: 30px; height: 30px; flex: none; }
@@ -371,12 +376,14 @@
     <div class="group">
       <div class="row"><div class="t"><b id="talklabel">Shortcut behavior</b><span id="talkhint">Esc cancels.</span></div><div class="seg" data-k="talkMode" role="group" aria-labelledby="talklabel"><button data-v="hold">Hold to talk</button><button data-v="toggle">Press to toggle</button></div></div>
       <div class="row"><div class="t"><b>Type right away</b><span>Start typing after the shortcut to ask in words.</span></div><label class="sw"><input type="checkbox" data-k="typeRight" aria-label="Type right away"></label></div>
+      <div class="row"><div class="t"><b>Circle preview</b><span>Show a ring while you circle something as you talk.</span></div><label class="sw"><input type="checkbox" data-k="circlePreview" aria-label="Circle preview"></label></div>
     </div>
     <h3>Scheduled routines</h3>
     <div class="group" id="routines"></div>
     <h3>Atticus</h3>
     <div class="group">
       <div class="row"><div class="t"><b>Open at login</b></div><label class="sw"><input type="checkbox" data-k="login"></label></div>
+      <div class="row"><div class="t"><b>Keep Claude ready</b><span>Keeps one Claude waiting so asks start faster. Uses about 250 MB of memory.</span></div><label class="sw"><input type="checkbox" data-k="keepReady" aria-label="Keep Claude ready"></label></div>
       <div class="row"><div class="t"><b>Show in menu bar</b><span>Hidden? Open it from Spotlight.</span></div><label class="sw"><input type="checkbox" data-k="menuIcon"></label></div>
       <div class="row"><div class="t"><b>Interface language</b></div><select data-k="uiLanguage"><option value="auto">Automatic</option><option value="en">English</option><option value="it">Italiano</option><option value="es">Español</option><option value="fr">Français</option><option value="de">Deutsch</option></select></div>
       <div class="row"><div class="t"><b>Pause Atticus</b></div><label class="sw"><input type="checkbox" data-k="paused"></label></div>
@@ -390,7 +397,7 @@
     <div class="group">
       <div class="row"><div class="t"><b>Microphone</b></div><select data-k="microphone"></select></div>
       <div class="row"><div class="t"><b>Wake word</b><span>Listen on this Mac. Close the box to end hands-free chat.</span></div><input class="field" style="flex:0 0 110px" data-k="wakeWordName" maxlength="40" placeholder="Atticus" spellcheck="false" aria-label="Wake word to say"><label class="sw"><input type="checkbox" data-k="wakeWord"></label></div>
-      <div class="row"><div class="t"><b>Speech model</b><span>Speech is best for most people. All stay on this Mac. <i class="info" title="Pick a language under Interface language to use it for Speech and Dictation when supported. Automatic keeps speech in English (US). Whisper supports automatic language detection on this Mac.">i</i></span></div><div class="seg" data-k="speechModel"><button data-v="speech">Speech</button><button data-v="dictation">Dictation</button><button data-v="whisper">Whisper</button></div></div>
+      <div class="row"><div class="t"><b>Speech model</b><span>Speech is best for most people. All stay on this Mac. <i class="info" title="Pick a language under Interface language to use it for Speech and Dictation when supported. Automatic keeps speech in English (US). Whisper supports automatic language detection on this Mac.">i</i></span></div><div class="seg" data-k="speechModel"><button data-v="speech">Speech</button><button data-v="whisper">Whisper</button></div></div>
       <div class="row" data-w hidden><div class="t"><b>Whisper model <i class="info" title="Turbo: fast, very close to Large. Large v3: most accurate, slower. Small: lightest, least accurate. Downloaded once, then runs offline.">i</i></b></div><select data-k="whisperModel" aria-label="Whisper model"><option value="turbo">Turbo · 574 MB</option><option value="large">Large v3 · 1.1 GB</option><option value="small">Small · 190 MB</option></select></div>
       <div class="row" data-w hidden><div class="t"><b>Language</b></div><select data-k="whisperLanguage"><option value="auto">Auto-detect</option><option value="en">English</option><option value="id">Indonesian</option><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="pt">Portuguese</option><option value="it">Italian</option><option value="nl">Dutch</option><option value="ja">Japanese</option><option value="ko">Korean</option><option value="zh">Chinese</option><option value="hi">Hindi</option><option value="ar">Arabic</option><option value="ru">Russian</option><option value="tr">Turkish</option><option value="vi">Vietnamese</option><option value="th">Thai</option><option value="pl">Polish</option><option value="sv">Swedish</option><option value="uk">Ukrainian</option></select></div>
       <div class="row" data-w hidden><div class="t"><b>Whisper status</b><span class="status"><i class="dot bad" id="wdot"></i><span id="wtext" role="status" aria-live="polite">Checking…</span></span></div><div class="wacts"><button class="btn" id="winstall" hidden>Install</button><button class="btn blue" id="wdownload" hidden>Download</button><button class="btn" id="wcancel" hidden>Cancel</button></div></div>
@@ -410,7 +417,8 @@
     <div class="group">
       <div class="row"><div class="t"><b>Automatically minimize the box</b><span>Shrinks while working, opens when done.</span></div><label class="sw"><input type="checkbox" data-k="autoMinimize" aria-label="Automatically minimize the box"></label></div>
       <div class="row"><div class="t"><b>Show preview window</b><span>A small live view of the app Atticus is working in.</span></div><label class="sw"><input type="checkbox" data-k="miniScreen" aria-label="Show preview window"></label></div>
-      <div class="row"><div class="t"><b>Tiny when minimized</b><span>A minimized box becomes a small circle. Click it to open.</span></div><label class="sw"><input type="checkbox" data-k="tinyFold" aria-label="Tiny when minimized"></label></div>
+      <div class="row"><div class="t"><b>Follow my pointer</b><span>Moves to your pointer’s display. Off keeps it where you put it.</span></div><label class="sw"><input type="checkbox" data-k="followPointer" aria-label="Follow my pointer"></label></div>
+      <div class="row"><div class="t"><b>More info when minimized</b><span>A minimized box shows what Atticus is doing, not a small circle.</span></div><label class="sw"><input type="checkbox" data-k="fullFold" aria-label="More info when minimized"></label></div>
       <div class="row"><div class="t"><b>Show answers</b></div><div class="seg" data-k="showAnswers"><button data-v="stream">As they arrive</button><button data-v="once">All at once</button></div></div>
     </div>
     <h3>Screen</h3>
@@ -425,7 +433,8 @@
     <h1>Intelligence</h1>
     <p class="lede" id="brainlede">Atticus thinks with Claude, on your Claude plan.</p>
     <div class="group">
-      <div class="row"><div class="t"><b>AI provider</b><span id="clientwhy"></span></div><div class="seg" data-k="client"><button data-v="claude">Claude</button><button data-v="devin">Devin</button><button data-v="pi">Pi</button></div></div>
+      <div class="row"><div class="t"><b>AI provider</b><span id="clientwhy"></span></div><div class="seg" data-k="client"><button data-v="claude">Claude</button><button data-v="codex">Codex</button><button data-v="devin">Devin</button><button data-v="pi">Pi</button></div></div>
+      <div class="row" id="clientplan"><div class="t"><b id="planname2">Codex</b><span class="status"><i class="dot" id="pdot2"></i><span id="ptext2">Checking…</span></span></div><button class="btn" data-do="setup" id="pbtn2">Set Up</button></div>
     </div>
     <h3 id="modelsheading">Models</h3>
     <div class="group" id="models">
@@ -433,6 +442,8 @@
         <span id="routingwhy" aria-live="polite"></span></div>
       <div class="row"><div class="t"><b>Work model</b><span>Opus is stronger, uses more.</span></div><div class="seg" data-k="model"><button data-v="sonnet">Sonnet</button><button data-v="opus">Opus</button></div></div>
       <div class="row"><div class="t"><b>Explanations and drawings</b><span>Used when Atticus explains or draws.</span></div><div class="seg" data-k="drawModel"><button data-v="sonnet">Sonnet</button><button data-v="opus">Opus</button></div></div>
+      <div class="row" id="codexModelRow" hidden><div class="t"><b>Work model</b><span>Codex models that can see your screen.</span></div><select data-k="codexModel" aria-label="Codex work model"><option value="">Codex default</option></select></div>
+      <div class="row" id="codexDrawRow" hidden><div class="t"><b>Explanations and drawings</b><span>Used when Atticus explains or draws.</span></div><select data-k="codexDrawModel" aria-label="Codex explanations and drawings model"><option value="">Same as work model</option></select></div>
       <div class="row"><div class="t"><b>Suggest a stronger model</b><span>Offers a retry with a stronger model.</span></div><label class="sw"><input type="checkbox" data-k="modelSuggestions" aria-label="Suggest a stronger model"></label></div>
     </div>
     <h3 id="serverheading">Custom server</h3>
@@ -447,8 +458,13 @@
 
   <section id="memory">
     <h1>Memory</h1>
-    <div class="profile-head"><h3>About you</h3><button class="btn blue" id="profileImport">Import from your Mac</button></div>
+    <div class="profile-head"><h3>About you</h3><div class="wacts"><button class="btn" id="aiOpen" aria-expanded="false">Bring in from ChatGPT / Claude / Gemini</button><button class="btn blue" id="profileImport">Import from your Mac</button></div></div>
     <p class="lede" style="margin:0 2px 9px;font-size:11.5px">Only your name and answer style go with every ask.</p>
+    <div class="group" id="aiImport" hidden>
+      <div class="row" id="aiPick"><div class="t"><b>Which AI knows you?</b><span>Atticus copies a question for it to answer.</span></div><div class="wacts"><button class="btn" data-ai="chatgpt">ChatGPT</button><button class="btn" data-ai="claude">Claude</button><button class="btn" data-ai="gemini">Gemini</button></div></div>
+      <div class="row" id="aiLine" hidden><div class="t"><b id="aiText" role="status" aria-live="polite"></b></div><div class="wacts"><button class="btn" id="aiCancel">Cancel</button><button class="btn blue" id="aiAdd" hidden>Add</button></div></div>
+      <div id="aiFacts"></div>
+    </div>
     <div class="group" id="profileCategories"></div>
     <div class="profile-sources" id="profileSources"></div>
     <div id="profileStatus" role="status" aria-live="polite"></div>
@@ -528,7 +544,7 @@
       <details class="meeting-controls"><summary>Meeting Copilot settings</summary><div class="group">
       <div class="row"><div class="t"><b>Meeting Copilot</b><span>The call and your mic, in a private panel. <i class="info" title="On supported calls, listening ends two seconds after the app releases the mic.">i</i></span></div><label class="sw"><input type="checkbox" data-k="meeting" aria-label="Meeting Copilot"></label></div>
       <div class="row"><div class="t"><b>Save meeting transcripts</b><span>On this Mac. <i class="info" title="Transcripts, notes and answers. At the end, choose Save or Don’t save. Turning off offers to keep or delete past meetings.">i</i></span></div><label class="sw"><input type="checkbox" data-k="meetingSave" aria-label="Save meeting transcripts"></label></div>
-      <div class="row"><div class="t"><b>AI meeting summaries</b><span>Claude reads the transcript once. <i class="info" title="For a recap and action items. With Devin or Pi, meetings stay on this Mac. Off: a local recap, and prep won’t search connected email or documents.">i</i></span></div><label class="sw"><input type="checkbox" data-k="meetingSummary" aria-label="AI meeting summaries"></label></div>
+      <div class="row"><div class="t"><b>AI meeting summaries</b><span>Claude reads the transcript once. <i class="info" title="For a recap and action items. With Codex, Devin or Pi, meetings stay on this Mac. Off: a local recap, and prep won’t search connected email or documents.">i</i></span></div><label class="sw"><input type="checkbox" data-k="meetingSummary" aria-label="AI meeting summaries"></label></div>
       <div class="row"><div class="t"><b>Prep in a Claude chat</b><span>Copies a prompt that drafts a meeting brief.</span></div><button class="btn" data-do="meetingPrepPrompt" id="meetingPrepPrompt">Copy Prompt</button></div>
       </div>
       </details>
@@ -584,6 +600,7 @@
   const esc = t => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));   // for text put into innerHTML
   const post = m => window.webkit?.messageHandlers.st.postMessage(m);
   let P = {};
+  let codexAsked = false, codexListed = false;   // Intelligence asked Atticus for Codex's model list on this page; it named at least one
   let hotkeyTaken = false, dictateHotkeyTaken = false;   // another app owns a saved shortcut, so it does nothing
   const shortcutHint = () => hotkeyTaken ? 'Another app uses this shortcut. Change it to use Atticus.' : P.talkMode === 'toggle' ? 'Press to listen. Press again to send.' : 'Hold it, talk, let go.';
   const set = (k, v) => { P[k] = v; post({ do: 'set', k, v }); paint(); if (k === 'uiLanguage') window.i18n?.setLanguage(v); };
@@ -680,7 +697,7 @@
   }
   document.querySelectorAll('nav button[data-s]').forEach(b => b.onclick = () => openSection(b.dataset.s, true));
   // Settings search: matching rows from every page, under the page's name. Matches the English (read before i18n runs) and the words on screen.
-  const FIND = [...document.querySelectorAll('section .row')].filter(r => r.querySelector(':scope > .t > b') && !r.closest('#apps,#routines,#rules,#skills,#asklist,#dictationhistory,#dictationwords,#profileCategories'))
+  const FIND = [...document.querySelectorAll('section .row')].filter(r => r.querySelector(':scope > .t > b') && !r.closest('#apps,#routines,#rules,#skills,#asklist,#dictationhistory,#dictationwords,#profileCategories,#aiImport'))
     .map(r => ({ r, s: r.closest('section').id, en: r.querySelector('.t').textContent }));
   let findFrom = 'general';
   function find() {
@@ -763,6 +780,11 @@
     }
   }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'], attributeOldValue: true });
   document.querySelectorAll('[data-do]').forEach(b => b.onclick = () => post({ do: b.dataset.do }));
+  // More info when minimized: the real box shows its minimized shape while the row is hovered or keyboard-focused; its switch morphs it
+  const foldRow = document.querySelector('[data-k=fullFold]').closest('.row'), foldPreview = on => post({ do: 'foldPreview', on });
+  foldRow.onmouseenter = () => foldPreview(true); foldRow.onmouseleave = () => foldPreview(false);
+  foldRow.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) foldPreview(true); });
+  foldRow.addEventListener('focusout', () => foldPreview(false));
   $('meetingOn').onclick = () => set('meeting', true);
   let connected = false;   // Enable All opens claude.ai's connectors page only when none is connected
   document.getElementById('enableAll').onclick = () => post({ do: 'enableAll', connected: String(connected) });
@@ -799,7 +821,7 @@
   document.addEventListener('pointerdown', e => { if (!e.target.closest('#change,#dictatechange')) cancelRecord(); });
 
   document.querySelectorAll('.seg[data-k],input[data-k],select[data-k]').forEach(e=>{if(e.matches('.seg'))e.setAttribute('role','radiogroup');if(!e.hasAttribute('aria-label')&&!e.hasAttribute('aria-labelledby'))e.setAttribute('aria-label',e.closest('.row')?.querySelector('.t b')?.textContent||e.dataset.k)});
-  // Plip web/index.html Segmented (d_), MIT, LICENSE-Plip: one tab stop; arrow keys select and wrap.
+  // Plip web/index.html Segmented (d_), MIT, licenses/Plip.txt: one tab stop; arrow keys select and wrap.
   document.querySelectorAll('.seg').forEach(g => {
     g.querySelectorAll('button').forEach(b => b.setAttribute('role', 'radio'));
     g.onkeydown = e => {
@@ -846,7 +868,7 @@
     $('wtext').closest('.row').hidden = P.speechModel !== 'whisper' || !!(W && !W.installing && !dl && !W.error && W.server && m?.have);   // ready: nothing to say or do
   }
   function paint() {
-    const devin = P.client === 'devin', pi = P.client === 'pi', other = devin || pi;
+    const codex = P.client === 'codex', devin = P.client === 'devin', pi = P.client === 'pi', other = codex || devin || pi;
     if (!P.routing) P.routing = P.model && P.model !== 'haiku' ? 'capable' : P.escalate === false || P.escalateAuto === false ? 'cheapest' : 'balanced';
     if (!recording) showCaps(P.hotkeyLabel);
     $('reset').style.display = P.hotkeyLabel === '⌃⌥Space' ? 'none' : '';
@@ -874,31 +896,42 @@
     document.querySelectorAll('select').forEach(s => {
       const value = P[s.dataset.k];
       s.value = s.dataset.k === 'microphone' && ![...s.options].some(o => o.value === value) ? 'automatic' : value;
+      if (s.selectedIndex < 0 && /^codex/.test(s.dataset.k)) s.value = '';   // a model Codex no longer lists runs on the default, so show it
     });
     document.querySelectorAll('input[type=range]').forEach(r => r.value = P[r.dataset.k]);
     document.querySelectorAll('[data-w]').forEach(r => r.hidden = P.speechModel !== 'whisper'); paintWhisper();
     $('volv').textContent = Math.round(P.volume / .6 * 100) + '%';
     $('ratev').textContent = (P.voiceRate / 175).toFixed(1) + '×';   // against say's own pace
-    $('routingwhy').textContent = {
+    $('routingwhy').textContent = (codex ? {
+      cheapest: 'Low effort for everything. Lightest on your plan.',
+      balanced: 'Low effort for quick asks; medium otherwise.',
+      capable: 'High effort for everything. Highest plan use.'
+    } : {
       cheapest: 'Haiku for everything. Lightest on your plan.',
       balanced: 'Haiku for quick asks; work model otherwise.',
       capable: 'Work model for everything. Highest plan use.'
-    }[P.routing] || 'Haiku for quick asks; work model otherwise.';
+    })[P.routing] || (codex ? 'Low effort for quick asks; medium otherwise.' : 'Haiku for quick asks; work model otherwise.');
     SERVER.forEach(k => { if (document.activeElement !== $(k)) $(k).value = P[k] || ''; });
     $('agentServerModel').hidden = !P.apiBase || other;
-    $('brainlede').textContent = devin ? 'Atticus thinks with Devin, on your Devin plan.' : pi ? 'Atticus thinks with the provider and model selected in Pi.'
+    $('brainlede').textContent = codex ? 'Atticus thinks with Codex, on your ChatGPT plan.' : devin ? 'Atticus thinks with Devin, on your Devin plan.' : pi ? 'Atticus thinks with the provider and model selected in Pi.'
       : P.apiBase ? 'Atticus thinks with the model on your custom server.' : 'Atticus thinks with Claude, on your Claude plan.';
-    $('clientwhy').textContent = devin ? 'Your Devin plan, through the Devin CLI.'
+    $('clientwhy').textContent = codex ? 'Your ChatGPT plan, through the Codex CLI.' : devin ? 'Your Devin plan, through the Devin CLI.'
       : pi ? 'The provider and model set in the Pi CLI, including local models.'
       : P.apiBase ? 'Uses your server below.' : 'Your Claude Pro or Max plan, through Claude Code.';
-    ['routing', 'drawModel', 'modelSuggestions'].forEach(k => document.querySelector(`[data-k=${k}]`).closest('.row').hidden = other || !!P.apiBase);   // Claude's own models
-    document.querySelector('[data-k=model]').closest('.row').hidden = other || !!P.apiBase || P.routing === 'cheapest';
-    dim('drawModel', P.routing !== 'balanced');
-    $('modelsheading').hidden = $('models').hidden = other || !!P.apiBase;
-    $('serverheading').hidden = $('server').hidden = other;   // only Claude Code talks to a custom server; Pi and Devin use their own CLI's provider
+    const claudeModels = !other && !P.apiBase;   // Codex: the same Intelligence modes on its own models; Pi and Devin pick in their CLI
+    ['routing', 'modelSuggestions'].forEach(k => document.querySelector(`[data-k=${k}]`).closest('.row').hidden = !claudeModels && !codex);
+    document.querySelector('[data-k=drawModel]').closest('.row').hidden = !claudeModels;   // Claude's own models
+    document.querySelector('[data-k=model]').closest('.row').hidden = !claudeModels || P.routing === 'cheapest';
+    $('codexModelRow').hidden = $('codexDrawRow').hidden = !codex || !codexListed;   // no list to pick from: Codex runs its default
+    if (codex && !codexAsked) { codexAsked = true; post({ do: 'codexModels' }); }
+    dim('drawModel', P.routing !== 'balanced'); dim('codexDrawModel', P.routing !== 'balanced');
+    $('modelsheading').hidden = $('models').hidden = !claudeModels && !codex;
+    $('serverheading').hidden = $('server').hidden = other;   // only Claude Code talks to a custom server; Codex, Pi and Devin use their own CLI's provider
     $('agentsettings').hidden = other;
-    $('planname').textContent = devin ? 'Devin' : pi ? 'Pi' : 'Claude';
-    $('safenote').textContent = devin ? 'Every Devin command waits for approval. File-edit, MCP and subagent tools stay off.'
+    $('clientplan').hidden = !other;   // Codex, Devin and Pi have no models here: show their sign-in instead of an empty page
+    $('planname').textContent = $('planname2').textContent = codex ? 'Codex' : devin ? 'Devin' : pi ? 'Pi' : 'Claude';
+    $('safenote').textContent = codex ? 'Every Codex command waits for approval. File-edit, MCP and subagent tools stay off.'
+      : devin ? 'Every Devin command waits for approval. File-edit, MCP and subagent tools stay off.'
       : pi ? 'Every Pi command waits for approval. File-edit and MCP tools stay off.'
       : 'Risky actions need approval. Background agents use a scratch folder.';
     $('meetingDemo').hidden = $('meetingPrepOpen').hidden = !P.meeting; $('meetingOn').hidden = !!P.meeting;   // off: one way to turn it on, not two dead buttons
@@ -928,7 +961,7 @@
   const money = u => '$' + u.toFixed(u < .01 ? 4 : 2);
   function state(s) {
     $('stats').innerHTML = [['Today', s.today], ['7 days', s.week], ['All time', s.all]].map(([n, u]) =>
-      `<div class="stat"><small>${n}</small><b>${u.unknown ? '≥' : ''}${money(u.usd)}</b><span>${u.asks} asks ${money(u.askUsd ?? u.usd)} · ${u.agentCalls || 0} agent calls ${money(u.agentUsd || 0)}${u.asks ? ' · ' + u.secs + ' s avg' : ''}</span></div>`).join('') +
+      `<div class="stat"><small>${n}</small><b>${u.unknown ? '≥' : ''}${money(u.usd)}</b><span><span>${u.asks} asks ${money(u.askUsd ?? u.usd)}</span><span>${u.agentCalls || 0} agent calls ${money(u.agentUsd || 0)}</span>${u.asks ? '<span>' + u.secs + ' s avg</span>' : ''}</span></div>`).join('') +
       (s.all.asks ? `<div class="stat"><small>Avg response</small><b>${s.all.secs} s</b><span>per ask, all time</span></div>` +
         `<div class="stat"><small>Avg ask cost</small><b>${s.all.unknown ? '≥' : ''}${money((s.all.askUsd ?? s.all.usd) / s.all.asks)}</b><span>per ask, all time</span></div>` : '');
     const typed = $('newrule')?.value || '';
@@ -947,8 +980,8 @@
       : '<div class="empty">None yet. What works lands here.</div>';
     document.querySelectorAll('[data-u]').forEach(b => b.onclick = () => undoable({ do: 'unlearn', say: s.skills[+b.dataset.u].say }, `[data-u="${b.dataset.u}"]`, 'Command forgotten.'));
     paintProfile(s.me || { facts: [] }); hidePending();
-    $('ptext').textContent = s.plan.text; $('pdot').classList.toggle('bad', !s.plan.ok);
-    $('pbtn').style.display = s.plan.ok ? 'none' : '';
+    $('ptext').textContent = $('ptext2').textContent = s.plan.text; ['pdot', 'pdot2'].forEach(k => $(k).classList.toggle('bad', !s.plan.ok));
+    $('pbtn').style.display = $('pbtn2').style.display = s.plan.ok ? 'none' : '';
     asks = s.asks || []; paintAsks();
     painted = true; reveal();
   }
@@ -988,7 +1021,7 @@
     row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
   }
 
-  const PROFILE = [['basics','Basics','name: Saarth'],['contact','Contact','email: me@example.com'],['places','Places','home address: …'],
+  const PROFILE = [['basics','Basics','name: Maya'],['contact','Contact','email: me@example.com'],['places','Places','home address: …'],
     ['school_work','School & work','school: …'],['links','Links & handles','website: …'],['preferences','Preferences','answers: concise'],
     ['people','People','dad: …'],['notes','Notes','Anything else']];
   const openProfile = new Set();
@@ -1013,7 +1046,7 @@
       const add = () => { if (input.value.trim()) post({do:'me',action:'add',category:input.dataset.profileAdd,text:input.value.trim()}); };
       input.nextElementSibling.onclick = add; input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
     });
-    const sourceName = {you:'you',contacts:'contacts',mail:'mail',learned:'learned'};
+    const sourceName = {you:'you',contacts:'contacts',mail:'mail',learned:'learned',ai:'ChatGPT / Claude / Gemini'};
     $('profileSources').innerHTML = Object.keys(sourceName).filter(source => sourceCounts[source]).map(source =>
       `<button class="btn red" data-profile-source="${source}">Forget everything from ${sourceName[source]} · ${sourceCounts[source]}</button>`).join('');
     document.querySelectorAll('[data-profile-source]').forEach(b => b.onclick = () => post({do:'me',action:'forget-source',source:b.dataset.profileSource}));
@@ -1022,8 +1055,25 @@
     if (imported && !$('profileStatus').textContent) $('profileStatus').textContent = `${sourceCounts.contacts || 0} from Contacts · ${sourceCounts.mail || 0} from Mail`;
   }
   $('profileImport').onclick = () => { $('profileImport').disabled = true; $('profileStatus').textContent = 'Importing from Contacts and Mail…'; post({do:'profileImport'}); };
+  // Bring in from ChatGPT / Claude / Gemini: pick one, Atticus copies its question and opens it, then waits for the copied answer
+  let aiName = '';
+  const aiLine = (text, add = false, done = false) => {
+    $('aiPick').hidden = true; $('aiLine').hidden = false; $('aiText').textContent = text;
+    $('aiAdd').hidden = !add; $('aiAdd').disabled = false; $('aiCancel').textContent = done ? 'Done' : 'Cancel';
+  };
+  const aiClose = () => { $('aiImport').hidden = true; $('aiOpen').setAttribute('aria-expanded', 'false'); $('aiFacts').replaceChildren(); post({do:'aiImportCancel'}); };
+  $('aiOpen').onclick = () => {
+    if (!$('aiImport').hidden) return aiClose();
+    $('aiPick').hidden = false; $('aiLine').hidden = true; $('aiFacts').replaceChildren();
+    $('aiImport').hidden = false; $('aiOpen').setAttribute('aria-expanded', 'true');
+  };
+  document.querySelectorAll('[data-ai]').forEach(b => b.onclick = () => { aiName = b.textContent; aiLine('Paste it, send, then copy the answer.'); post({do:'aiImport', source:b.dataset.ai}); });
+  $('aiCancel').onclick = aiClose;
+  $('aiAdd').onclick = () => { $('aiAdd').disabled = true; post({do:'aiImportAdd'}); };
+  const CATEGORY = Object.fromEntries(PROFILE.map(([key, title]) => [key, title]));
   const SERVER = ['apiBase', 'apiKey', 'apiModel', 'agentApiModel'];   // Intelligence → Custom server, saved like About you
   const probe = () => {   // ask the saved server for its models; st.models says whether it answered
+    if (P.client === 'codex') { codexAsked = true; post({ do: 'codexModels' }); return; }   // its list can change between visits
     $('srvnote').textContent = P.apiBase ? 'Checking the server…' : 'Needs vision for screen tasks.';
     if (P.apiBase) post({ do: 'models' });
   };
@@ -1143,6 +1193,22 @@
         fix.onclick = () => post({ do: 'automation' }); $('profileStatus').append(fix);
       }
     },
+    aiImport(r) {
+      if ($('aiImport').hidden && r.phase !== 'added') return;   // closed after Add: the batch was saved, so it still offers Undo
+      const n = r.facts?.length || r.ids?.length || 0, details = `${n} detail${n === 1 ? '' : 's'}`;
+      if (r.phase === 'preview') {
+        aiLine(n ? `Add ${details} from ${aiName}?` : `${aiName} shared nothing new.`, n > 0, !n);
+        $('aiFacts').replaceChildren(...r.facts.map(f => {
+          const row = document.createElement('div'), t = document.createElement('div'), cat = document.createElement('span');
+          row.className = 'row'; t.className = 't'; t.textContent = `${f.kind}: ${f.value}`; cat.textContent = CATEGORY[f.category] || '';
+          row.append(t, cat); return row;
+        }));
+      } else if (r.phase === 'added') {
+        const ids = r.ids; aiClose();
+        showNotice(`Added ${details} from ${aiName}.`, n ? 'Undo' : '', () => post({do:'aiImportUndo', ids}));
+      } else if (r.phase === 'expired') aiLine('Stopped waiting for the answer. Try again when you’re ready.', false, true);
+      else aiLine('Couldn’t start. Try again.', false, true);
+    },
     motion(on){document.body.classList.toggle('reduce',on)},
     models(result) {   // Ignore answers from a server or credential that has since changed.
       if (result.base !== P.apiBase || result.key !== (P.apiKey || '')) return;
@@ -1151,6 +1217,11 @@
         : 'No models found there. You can still type one.';
       $('apimodels').innerHTML = list.map(m => `<option value="${esc(m)}">`).join('');
       if (list.length && !P.apiModel && document.activeElement !== $('apiModel')) set('apiModel', list[0]);
+    },
+    codexModels({ list = [] }) {   // Codex's own list; the empty choice runs config.toml's model, else Codex's
+      const fill = (k, first) => document.querySelector(`select[data-k=${k}]`).replaceChildren(new Option(first, ''), ...list.map(m => new Option(m.name, m.slug)));
+      fill('codexModel', 'Codex default'); fill('codexDrawModel', 'Same as work model');
+      codexListed = list.length > 0; paint();
     },
     local(list) {
       const found = !P.apiBase && list[0], row = $('localserver'); row.hidden = !found;
@@ -1190,7 +1261,7 @@
     whisper(s) { W = s; paintWhisper(); },
     globe(on) { $('globefix').hidden = !on; },   // fn alone also fires macOS's own 🌐 action
     load(d) {
-      P = {uiLanguage: 'auto', talkMode: 'hold', dictateMode: 'verbatim', dictateHotkeyLabel: '', microphone: 'automatic', whisperModel: 'turbo', whisperLanguage: 'auto', meetingSave: true, meetingSummary: true, client: 'claude', ...d.prefs}; recording = '';
+      P = {uiLanguage: 'auto', talkMode: 'hold', dictateMode: 'verbatim', dictateHotkeyLabel: '', microphone: 'automatic', whisperModel: 'turbo', whisperLanguage: 'auto', meetingSave: true, meetingSummary: true, client: 'claude', codexModel: '', codexDrawModel: '', ...d.prefs}; recording = '';
       window.i18n?.setLanguage(P.uiLanguage);
       P.routines = d.routines || []; paintRoutines();
       $('shortcut').classList.remove('rec'); $('change').textContent = 'Change Shortcut'; $('dictatechange').classList.remove('rec');

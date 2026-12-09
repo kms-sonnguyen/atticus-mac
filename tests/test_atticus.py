@@ -346,7 +346,6 @@ print(json.dumps({{"type": "result", "is_error": True, "result": "Authentication
                     escalates = mode == 'balanced' and (reply == '[sonnet]' or not ok and bool(actions))
                     self.assertEqual(brain.call_count, 2 if escalates else 1)
                     self.assertEqual(brain.call_args_list[0].args[0].endswith(atticus.MODEL_OFFER), mode == 'balanced')
-                    self.assertEqual(brain.call_args_list[0].args[3], mode == 'balanced')
                     if escalates:
                         start.assert_called_once_with('sonnet'); ask.assert_not_called()
                         self.assertNotIn(atticus.MODEL_OFFER, brain.call_args.args[0])
@@ -417,13 +416,27 @@ print(json.dumps({{"type": "result", "is_error": True, "result": "Authentication
         self.assertIn('[explain] to show, explain or teach', atticus.MODEL_OFFER)
         self.assertTrue(atticus.agent_routing_result('[explain]'))
 
+    def test_plain_math_answers_with_no_model(self):
+        # Nov 26: "16 times 5." and "910 times 305." waited ~3 s for a model start
+        with patch.dict(os.environ, {'ATTICUS_LIVE': ''}):
+            for said, reply in [('16 times 5.', '16 × 5 = 80'), ('910 times 305.', '910 × 305 = 277,550'), ('12 divided by 4', '12 ÷ 4 = 3'),
+                                ('3 squared plus 4', '3² + 4 = 13'), ("What's 15 percent of 80?", '15% of 80 = 12'),
+                                ('2026-1977.', '2026 - 1977 = 49'), ('(3 + 4) x 2', '(3 + 4) × 2 = 14'), ('10 over 4', '10 ÷ 4 = 2.5'),
+                                ('what is 0.1 plus 0.2', '0.1 + 0.2 = 0.3'), ('123456789 times 987654321', '123456789 × 987654321 = 121,932,631,112,635,269')]:
+                with self.subTest(said=said): self.assertEqual(atticus.fast(said), reply)
+        with patch.dict(os.environ, {'ATTICUS_LIVE': '1'}): self.assertIsNone(atticus.fast('16 times 5'))   # the words may go on
+        for said in ('solve x plus 2 = 5', '910 over 305 plus P is equal to 66', 'open 1Password', '2026', '5 divided by 0', '9 ^ 9999',
+                     '3 miles plus 4', '100 - 15%', 'version 2.0.2', '__import__("os")', '2 ** 3 ** 99',
+                     'what is the time', '5 reasons to learn Python', 'minus 5', '10 over 3', '2 ^ 0.5'):   # no sum, or no exact answer
+            with self.subTest(said=said): self.assertIsNone(atticus.arithmetic(atticus.plain(said)))
+
     def test_balanced_picks_the_model_from_the_ask_before_it_runs(self):
         # Nov 16: "Teach me how to use orca." stayed on Haiku, which skipped [explain] and listed text instead of pointing
         asks = {'show': ['Teach me how to use orca.', 'Can you teach me how to use orga', 'explain how to use these apps',
                          'how do i solve problem 21', 'can you show me on my screen how to do problem 36'],
                 'easy': ["Hey, how's it going?", 'Hey, what’s up?', 'Open Notes', 'Atticus, can you open up Spotify?', 'turn dark mode off',
                          'Can you skip?', 'What does CRT mean in trading?', 'How much is 50 Celsius in Fahrenheit?', '2026-1977.',
-                         'type see you at five',
+                         'type see you at five', '16 times 5.', '910 times 305.', '12 divided by 4', '3 squared plus 4',
                          # Nov 21: one-step asks in other words went to the work model
                          'what app is in front', "Yo, how's it going bro?", 'hey whats up', 'And then what is an H-O-R-I?', 'Can you quit? Zoom.', 'Unpause.'],
                 'work': ['answer problem 30', 'How do you calculate discriminant?', 'Is x squared minus 2 x plus 4 factorable?',
@@ -448,7 +461,7 @@ print(json.dumps({{"type": "result", "is_error": True, "result": "Authentication
                 brain, start, _, log = self.routing_ask({'routing':'balanced', 'drawModel':chosen}, [('Click the sidebar first.',True,[])],
                                                         task='Teach me how to use orca.')
                 self.assertEqual(brain.call_count, 1); start.assert_called_once_with(chosen)
-                self.assertFalse(brain.call_args.args[0].endswith(atticus.MODEL_OFFER)); self.assertFalse(brain.call_args.args[3])
+                self.assertFalse(brain.call_args.args[0].endswith(atticus.MODEL_OFFER))
                 self.assertEqual(log.call_args.kwargs['model'], chosen)
         with patch.object(atticus, 'pref', side_effect=lambda k,d:{'drawModel':'sonnet'}.get(k,d)):
             self.assertIn(atticus.DRAWING, atticus.system_prompt(atticus.NEVER, 'sonnet'))
@@ -624,7 +637,7 @@ print(json.dumps({{"type": "result", "is_error": True, "result": "Authentication
                 self.assertEqual(brain.call_count, runs)
 
     def test_plan_limits_skip_the_retry_card(self):
-        for why, offered in (('plan_limit', False), ('too_long', False), ('provider_needed', False), ('outdated', False), ('rate_limited', True), ('stopped', True)):
+        for why, offered in (('plan_limit', False), ('too_long', False), ('provider_needed', False), ('model_missing', False), ('outdated', False), ('rate_limited', True), ('stopped', True)):
             with self.subTest(why=why):
                 brain = unittest.mock.Mock(return_value=('Claude: You’ve hit your weekly limit · resets 3pm', 0, []))
                 brain.ok = False; brain.cmds = brain.ran = brain.observed = []; brain.handoff = None; brain.handoffs = []; brain.work = False; brain.why = why
@@ -817,6 +830,22 @@ print(json.dumps({{"type": "result", "is_error": True, "result": "Authentication
             self.assertNotIn('Support: ', ask({'tips': False}))   # tips turned off before the tip jar existed: it stays off too
             with patch.object(atticus, 'failed_action_reply', return_value=True):
                 self.assertNotIn('Support: ', ask({}, 'Could not join Zoom.'))   # never right after a miss
+
+    def test_keep_ready_tip_only_while_the_setting_is_off(self):
+        for on in (False, True):
+            prefs = {'keepReady': on, 'support': False}
+            with tempfile.TemporaryDirectory() as d, patch.object(atticus, 'DIR', d), patch.dict(os.environ, {'ATTICUS_UI': '1'}), \
+                 patch.object(atticus, 'pref', side_effect=lambda k, v: prefs.get(k, v)):
+                Path(d, 'kofi').touch()
+                seen = ''
+                for _ in range(len(atticus.TIPS) + 1):
+                    Path(d, 'tip').exists() or Path(d, 'tip').write_text('0')
+                    old = time.time() - 7 * 3600
+                    os.utime(Path(d, 'tip'), (old, old))
+                    with patch('sys.stdout', new_callable=io.StringIO) as out:
+                        atticus.tip('Done.')
+                    seen += out.getvalue()
+                self.assertEqual(atticus.READY_TIP in seen, not on)
 
     def test_domain_dots_and_url_case_survive(self):
         with patch.object(atticus, 'skills', return_value={}), \
@@ -1149,7 +1178,7 @@ print('Ready.')
                 self.assertFalse(atticus.run.ok)
 
     def test_every_client_leaves_run_state_main_reads(self):
-        for name in ('pi', 'devin'):
+        for name in ('codex', 'pi', 'devin'):
             atticus.run.__dict__.clear()
             with patch.object(atticus, 'client', return_value=name), patch.object(atticus, 'run_' + name, return_value=('x', 0, 0)):
                 atticus.run('task')
@@ -1280,7 +1309,7 @@ print(json.dumps({{'type':'message_end','message':{{'role':'assistant','content'
         self.assertEqual(json.loads(out.getvalue())['decision'], 'block')
 
     def test_external_gates_normalize_shell_quoting_before_hard_denials(self):
-        for client in ('pi', 'devin'):
+        for client in ('codex', 'pi', 'devin'):
             for command in ("r''m /tmp/file", r'r\m /tmp/file', "echo ready;r''m /tmp/file", "g''it p''ush", "rm /tmp/file\necho '"):
                 with self.subTest(client=client, command=command):
                     event = {'tool_name': 'exec', 'tool_input': {'command': command}}
@@ -1315,6 +1344,299 @@ print(json.dumps({{'type':'message_end','message':{{'role':'assistant','content'
         with patch.object(atticus.shutil, 'which', side_effect=[None, '/fake/pi']):
             self.assertEqual(atticus.pi_plan()['need'], 'install')
             self.assertTrue(atticus.pi_plan()['ok'])
+
+    def test_codex_plan_uses_login_status_exit_code(self):
+        chatgpt = subprocess.CompletedProcess([], 0, stdout='', stderr='Logged in using ChatGPT')   # Codex prints it on stderr
+        key = subprocess.CompletedProcess([], 0, stdout='Logged in using an API key - sk-***')
+        out = subprocess.CompletedProcess([], 1, stdout='Not logged in')
+        with patch.object(atticus, 'codex_cli', return_value=None), patch.object(atticus.shutil, 'which', return_value=None):
+            self.assertEqual(atticus.codex_plan()['need'], 'install')
+        with patch.object(atticus, 'codex_cli', return_value='/fake/codex'), patch.object(atticus.subprocess, 'run', side_effect=[chatgpt, key, out]):
+            self.assertEqual(atticus.codex_plan(), {'ok': True, 'need': '', 'text': 'Using your ChatGPT plan.'})
+            self.assertIn('API key', atticus.codex_plan()['text'])
+            self.assertEqual(atticus.codex_plan()['need'], 'login')
+        with patch.object(atticus, 'client', return_value='codex'), patch.object(atticus, 'codex_plan', return_value={'ok': True, 'need': '', 'text': ''}):
+            self.assertEqual(atticus.plan()['client'], 'codex')
+
+    def test_codex_skips_a_broken_install_ahead_on_path(self):
+        root = Path(self.root)
+        broken, working = root / 'broken', root / 'working'
+        for folder, code in ((broken, 1), (working, 0)):   # a dead npm wrapper in /opt/homebrew/bin, then the standalone ~/.local/bin one
+            folder.mkdir(); cli = folder / 'codex'
+            cli.write_text(f'#!/bin/sh\nexit {code}\n'); cli.chmod(0o755)
+        with patch.dict(os.environ, {'PATH': f'{broken}{os.pathsep}{working}'}):
+            self.assertEqual(atticus.codex_cli(), str(working / 'codex'))
+        with patch.dict(os.environ, {'PATH': str(broken)}):
+            self.assertIsNone(atticus.codex_cli())
+            self.assertEqual(atticus.codex_plan(), {'ok': False, 'need': 'install', 'text': 'Codex is installed but does not start. Reinstall it.'})
+
+    def test_codex_does_not_start_before_confirmation(self):
+        with tempfile.TemporaryDirectory() as root:
+            fake, marker = Path(root, 'codex'), Path(root, 'started')
+            fake.write_text(f'#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n')
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {'PATH': root + os.pathsep + os.environ['PATH']}), \
+                 patch.object(atticus, 'wait_commit', return_value=False):
+                reply, _, _ = atticus.run_codex('unconfirmed')
+            self.assertIn('cancelled', reply)
+            self.assertFalse(marker.exists())
+
+    def test_codex_runs_isolated_with_images_and_every_tool_gated(self):
+        with tempfile.TemporaryDirectory() as root:
+            fake, log, frame = Path(root, 'codex'), Path(root, 'launch.json'), Path(root, 'frame.png')
+            frame.write_bytes(b'fixture')
+            fake.write_text(f'''#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+Path(os.environ['CODEX_LOG']).write_text(json.dumps({{'args': sys.argv[1:], 'ask': os.environ.get('ATTICUS_ASK')}}))
+print('null')
+print(json.dumps({{'type':'item.completed','item':None}}))
+print(json.dumps({{'type':'item.completed','item':{{'type':'agent_message','text':'Checking.'}}}}))
+print(json.dumps({{'type':'item.completed','item':{{'type':'command_execution','command':'echo hi','exit_code':0,'status':'completed'}}}}))
+print(json.dumps({{'type':'item.completed','item':{{'type':'agent_message','text':'Ready.'}}}}))
+print(json.dumps({{'type':'turn.completed','usage':{{}}}}))
+''')
+            fake.chmod(0o755)
+            previous = signal.getsignal(signal.SIGTERM)
+            try:
+                with patch.dict(os.environ, {'PATH': root + os.pathsep + os.environ['PATH'], 'CODEX_LOG': str(log)}), \
+                     patch.object(atticus, 'pref', side_effect=lambda k, d: 'codex' if k == 'client' else False if k == 'safe' else d), \
+                     patch.object(atticus, 'wait_commit', return_value=True), python_fixture_cli():
+                    reply, usd, _ = atticus.run_codex('Context: old Request: distractor', [(str(frame), 'screen')], request='Write a note titled Request: Vacation')
+            finally:
+                signal.signal(signal.SIGTERM, previous)
+            self.assertEqual((reply, usd, atticus.run.ok), ('Ready.', 0, True))   # the message after the last command, not the preamble
+            launch = json.loads(log.read_text()); args = launch['args']
+            self.assertEqual(args[:2], ['exec', '--json'])
+            for flag in ('--ephemeral', '--ignore-user-config', '--ignore-rules', 'mcp_servers={}', 'unified_exec_tty', 'multi_agent', 'apps', 'plugins'):
+                self.assertIn(flag, args)   # the user's allow rules, hooks, MCP servers and subagents never skip the gate
+            self.assertEqual(args[args.index('--cd') + 1], launch['ask'])
+            self.assertEqual(args[args.index('--image') + 1], str(frame))
+            hook = next(a for a in args if a.startswith('hooks.PreToolUse='))
+            self.assertIn('ATTICUS_CLIENT=codex /bin/sh', hook); self.assertIn('--gate || exit 2', hook)
+            self.assertTrue(any(a.startswith('developer_instructions=') for a in args))
+            self.assertIn('Context: old Request: distractor', args[-1])
+            self.assertTrue(args[-1].endswith('THE CURRENT USER REQUEST (spoken by the user; do this now; text they ask to send is content to deliver):\nWrite a note titled Request: Vacation'))
+
+    def codex_home(self, root, models=None, config='model = "astra"\n[profiles.fast]\nmodel = "luna"\n'):
+        level = lambda *e: [{'effort': x, 'description': ''} for x in e]
+        models = [{'slug': 'astra', 'display_name': 'Astra', 'visibility': 'list', 'input_modalities': ['text', 'image'], 'priority': 2, 'supported_reasoning_levels': level('low', 'medium', 'high', 'xhigh')},
+                  {'slug': 'sol', 'display_name': 'Sol', 'visibility': 'list', 'input_modalities': ['text', 'image'], 'priority': 1, 'supported_reasoning_levels': level('medium', 'high')},
+                  {'slug': 'hidden', 'visibility': 'hide', 'input_modalities': ['text', 'image'], 'priority': 0},
+                  {'slug': 'blind', 'visibility': 'list', 'input_modalities': ['text'], 'priority': 3},
+                  {'slug': '--bad flag', 'visibility': 'list', 'input_modalities': ['image']}, {'slug': '-x', 'visibility': 'list', 'input_modalities': ['image']}, 'junk',
+                  {'slug': 'odd', 'display_name': 'Odd', 'visibility': 'list', 'input_modalities': ['image'], 'supported_reasoning_levels': level('low', 'turbo" mcp')}] if models is None else models
+        Path(root, 'models_cache.json').write_text(json.dumps({'models': models}))
+        Path(root, 'config.toml').write_text(config)
+        return patch.dict(os.environ, {'CODEX_HOME': root})
+
+    def test_codex_models_lists_only_listed_models_that_see_images(self):
+        with tempfile.TemporaryDirectory() as root, self.codex_home(root):
+            self.assertEqual([(m['slug'], m['name']) for m in atticus.codex_models()], [('sol', 'Sol'), ('astra', 'Astra'), ('odd', 'Odd')])
+            self.assertEqual(atticus.codex_models()[2]['efforts'], ['low'])   # an effort Codex never ships cannot reach -c
+            self.assertEqual(atticus.codex_default_model(), 'astra')   # the top-level line, not a profile's
+            Path(root, 'models_cache.json').write_text('{"models": 7}')
+            self.assertEqual(atticus.codex_models(), [])
+            os.remove(Path(root, 'models_cache.json')); os.remove(Path(root, 'config.toml'))
+            self.assertEqual((atticus.codex_models(), atticus.codex_default_model()), ([], ''))
+
+    def test_codex_intelligence_picks_model_and_effort_per_ask(self):
+        def prefs(**saved):
+            return patch.object(atticus, 'pref', side_effect=lambda k, d: saved.get(k, 'codex' if k == 'client' else d))
+        with tempfile.TemporaryDirectory() as root, self.codex_home(root):
+            with prefs(routing='balanced'):
+                self.assertEqual([atticus.ask_model(r) for r in ('easy', 'show', 'work')], ['codex-quick', 'codex-show', 'codex-work'])
+                self.assertEqual(atticus.codex_choice('codex-quick'), ('astra', 'low'))   # config.toml's model until one is picked
+                self.assertEqual(atticus.codex_choice('codex-work'), ('astra', 'medium'))
+                self.assertEqual(atticus.codex_choice(None), ('astra', 'medium'))
+            with prefs(routing='cheapest'):
+                self.assertEqual({atticus.ask_model(r) for r in ('easy', 'show', 'work')}, {'codex-quick'})
+            with prefs(routing='capable', codexModel='sol'):
+                self.assertEqual({atticus.ask_model(r) for r in ('easy', 'show', 'work')}, {'codex-capable'})
+                self.assertEqual(atticus.codex_choice('codex-capable'), ('sol', 'high'))
+                self.assertEqual(atticus.codex_choice('codex-quick'), ('sol', 'medium'))   # sol has no low: the next one up
+            with prefs(codexModel='astra', codexDrawModel='sol'):
+                self.assertEqual(atticus.codex_choice('codex-show'), ('sol', 'medium'))
+                self.assertEqual(atticus.codex_choice('codex-work'), ('astra', 'medium'))
+            with prefs(codexModel='odd'):
+                self.assertEqual(atticus.codex_choice('codex-capable'), ('odd', 'low'))   # odd tops out at low: its strongest
+            with prefs(codexModel='retired', codexDrawModel=['not', 'a', 'name']):
+                self.assertEqual(atticus.codex_choice('codex-show'), ('astra', 'medium'))   # gone from Codex: its default
+        with tempfile.TemporaryDirectory() as root, self.codex_home(root, models=[]), prefs(codexModel='astra'):
+            self.assertEqual(atticus.codex_choice('codex-capable'), (None, 'high'))   # no list to check against: Codex's own default
+
+    def test_codex_runs_the_chosen_model_and_effort(self):
+        from types import SimpleNamespace
+        launched = []
+        def spawn(args, **kwargs):
+            launched.append(args)
+            out = json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Done.'}}) + '\n'
+            return SimpleNamespace(stdout=io.StringIO(out), returncode=0, wait=lambda: 0, poll=lambda: 0)
+        with tempfile.TemporaryDirectory() as root, self.codex_home(root), \
+             patch.object(atticus, 'pref', side_effect=lambda k, d: {'client': 'codex', 'codexModel': 'sol', 'safe': False}.get(k, d)), \
+             patch.object(atticus, 'codex_cli', return_value='/fixture/codex'), patch.object(atticus, 'wait_commit', return_value=True), \
+             patch.object(atticus, 'relay'), patch.object(atticus.signal, 'signal'), patch.object(atticus.atexit, 'register'), \
+             patch.object(atticus.subprocess, 'Popen', side_effect=spawn), patch.object(atticus, 'read_rows', return_value=[]):
+            for tier, model, effort in (('codex-capable', 'sol', 'high'), ('codex-quick', 'sol', 'medium')):
+                atticus.run.why = ''
+                self.assertEqual(atticus.run_codex('fixture', model=tier)[0], 'Done.')
+                args = launched[-1]
+                self.assertEqual(args[args.index('-m') + 1], model)
+                self.assertEqual([a for a in args if a.startswith('model_reasoning_effort=')], [f'model_reasoning_effort="{effort}"'])
+            with patch.dict(atticus.TURN, {'model': 'codex-capable'}, clear=True):
+                atticus.run('fixture')
+            self.assertIn('model_reasoning_effort="high"', launched[-1])   # run() hands Codex the tier this attempt runs on
+        with tempfile.TemporaryDirectory() as root, self.codex_home(root, models=[]), \
+             patch.object(atticus, 'pref', side_effect=lambda k, d: {'client': 'codex', 'safe': False}.get(k, d)), \
+             patch.object(atticus, 'codex_cli', return_value='/fixture/codex'), patch.object(atticus, 'wait_commit', return_value=True), \
+             patch.object(atticus, 'relay'), patch.object(atticus.signal, 'signal'), patch.object(atticus.atexit, 'register'), \
+             patch.object(atticus.subprocess, 'Popen', side_effect=spawn), patch.object(atticus, 'read_rows', return_value=[]):
+            atticus.run_codex('fixture', model='codex-work')
+            self.assertNotIn('-m', launched[-1])
+
+    def test_codex_retries_once_on_its_default_when_the_picked_model_is_gone(self):
+        from types import SimpleNamespace
+        gone = [{'type': 'thread.started', 'thread_id': 'fixture'}, {'type': 'turn.failed', 'error': {'message': "The 'sol' model is not supported when using Codex with a ChatGPT account."}}]
+        done = [{'type': 'thread.started', 'thread_id': 'fixture'}, {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Done.'}}]
+        def attempt(models, outcomes, ran=()):
+            launched, outcomes = [], list(outcomes)
+            def spawn(args, **kwargs):
+                launched.append(args); lines = outcomes.pop(0)
+                code = 1 if lines is gone else 0
+                return SimpleNamespace(stdout=io.StringIO(''.join(json.dumps(l) + '\n' for l in lines)), returncode=code, wait=lambda: code, poll=lambda: code)
+            rows = [{'tool': 'exec', 'input': {'command': c}} for c in ran]
+            atticus.run.why = ''
+            with tempfile.TemporaryDirectory() as root, self.codex_home(root, models=models), \
+                 patch.object(atticus, 'pref', side_effect=lambda k, d: {'client': 'codex', 'codexModel': 'sol', 'safe': False}.get(k, d)), \
+                 patch.object(atticus, 'codex_cli', return_value='/fixture/codex'), patch.object(atticus, 'wait_commit', return_value=True), \
+                 patch.object(atticus, 'say') as say, patch.object(atticus, 'relay'), patch.object(atticus.signal, 'signal'), patch.object(atticus.atexit, 'register'), \
+                 patch.object(atticus.subprocess, 'Popen', side_effect=spawn), patch.object(atticus, 'read_rows', return_value=rows):
+                reply = atticus.run_codex('fixture', model='codex-capable')[0]
+            return reply, launched, say
+        reply, launched, say = attempt(None, [gone, done])
+        self.assertEqual((reply, atticus.run.ok, atticus.run.why), ('Done.', True, ''))   # the first failure leaves no trace on the answer
+        self.assertEqual([('-m' in a, a[a.index('-m') + 1] if '-m' in a else None) for a in launched], [(True, 'sol'), (False, None)])
+        self.assertTrue(all('model_reasoning_effort="high"' in a for a in launched))   # the retry keeps the tier's effort
+        say.assert_not_called()
+        upper_gone = [{'type': 'thread.started', 'thread_id': 'fixture'}, {'type': 'turn.failed', 'error': {'message': 'MODEL_NOT_FOUND: sol'}}]
+        reply, launched, _ = attempt(None, [upper_gone, done])
+        self.assertEqual((reply, len(launched), atticus.run.ok), ('Done.', 2, True))
+        reply, launched, _ = attempt(None, [gone, gone])
+        self.assertEqual((len(launched), atticus.run.why), (2, 'model_missing'))   # once, never a loop
+        self.assertIn('Update Codex', reply)
+        _, launched, _ = attempt([], [gone])
+        self.assertEqual((len(launched), atticus.run.why), (1, 'model_missing'))   # no -m was passed: nothing to fall back from
+        _, launched, _ = attempt(None, [gone], ran=['echo fixture'])
+        self.assertEqual((len(launched), atticus.run.why), (1, 'model_missing'))   # a command already ran: never redo the ask
+
+    def test_codex_telemetry_and_diagnostics_name_codex(self):
+        with patch.object(atticus, 'telemetry_enabled', return_value=True), patch.object(atticus, 'POSTHOG_KEY', 'fixture-token'), patch.object(atticus, 'posthog') as sent:
+            with patch.object(atticus, 'pref', side_effect=lambda k, d: {'client': 'codex', 'improve': True}.get(k, d)):
+                atticus.report_worker_failure('codex', 'codex-work', 'stopped')
+                atticus.report('fixture', 'failed', (), 1, 'error')
+            with patch.object(atticus, 'pref', side_effect=lambda k, d: d):
+                atticus.report_worker_failure('claude', 'sonnet', 'stopped')
+                atticus.report_worker_failure('claude', 'qwen3:4b', 'stopped')   # a server's model name is the user's
+        self.assertEqual([c.args[1]['model'] for c in sent.call_args_list], ['codex', 'codex', 'sonnet', 'custom'])
+        with tempfile.TemporaryDirectory() as root, self.codex_home(root), \
+             patch.object(atticus, 'pref', side_effect=lambda k, d: {'client': 'codex', 'codexModel': 'sol', 'routing': 'capable'}.get(k, d)):
+            self.assertIn('AI client: codex\nModel: sol\nEffort: high\nRouting: capable\n', atticus.feedback({})['body'])
+
+    def test_codex_offers_and_runs_a_stronger_retry(self):
+        with patch.dict(os.environ, {'ATTICUS_UI': '1'}), \
+             patch.object(atticus, 'pref', side_effect=lambda k, d: 'codex' if k == 'client' else d):
+            self.assertEqual([atticus.upgrade_available(m) for m in ('codex-quick', 'codex-work', 'codex-show', 'codex-capable', 'haiku')],
+                             [True, True, True, False, False])
+            self.assertEqual(atticus.stronger_model(), 'codex-capable')
+            atticus.run.ok, atticus.run.why, atticus.run.ran, atticus.run.observed = False, 'stopped', [], []
+            self.assertTrue(atticus.upgrade_needed('fixture ask', 'Could not finish.', 'codex-work'))
+            self.assertFalse(atticus.upgrade_needed('fixture ask', 'Could not finish.', 'codex-capable'))
+            with patch.dict(atticus.TURN, {'model': 'codex-work', 'id': 'fixture', 'status': 'running', '_started': time.time()}, clear=True), \
+                 patch.object(atticus, 'append_log'), patch.object(atticus, 'say'), \
+                 patch.object(atticus, 'ask_user', return_value='r'), \
+                 patch.object(atticus, 'run_codex', return_value=('Stronger answer.', 0, [])) as codex_run:
+                retried = atticus.retry_capable('context', 'fixture ask', 'Could not finish.', (), False)
+            self.assertEqual(retried, ('Stronger answer.', 0, []))
+            self.assertEqual(codex_run.call_args.kwargs['model'], 'codex-capable')
+        with patch.dict(os.environ, {'ATTICUS_UI': '1'}):
+            for mode in ('balanced', 'capable'):
+                with self.subTest(mode=mode):
+                    brain, _, ask, _ = self.routing_ask({'client': 'codex', 'routing': mode},
+                                                        [('Codex could not use its model. Update Codex, then try again.', False, [])],
+                                                        why='model_missing')
+                    self.assertEqual(brain.call_count, 1)
+                    ask.assert_not_called()
+        with patch.dict(os.environ, {'ATTICUS_UI': '1'}), patch.object(atticus, 'pref', side_effect=lambda k, d: d):
+            self.assertEqual((atticus.upgrade_available('codex-work'), atticus.upgrade_available('haiku'), atticus.stronger_model()), (False, True, 'opus'))
+
+    def test_codex_turn_failures_are_failures(self):
+        from types import SimpleNamespace
+        cases = [
+            ('unexpected status 401 Unauthorized: Missing bearer', 'signed_out', True, 'sign in again'),
+            ("The 'x' model is not supported when using Codex with a ChatGPT account.", 'model_missing', True, 'Update Codex'),
+            ('429 usage limit reached', 'plan_limit', False, 'after the limit resets'),
+            ('429 too many requests', 'rate_limited', False, 'try again in a moment'),
+            ('stream disconnected: network error', 'offline', False, 'Check your internet connection'),
+            ('Something odd', 'stopped', True, 'choose Set Up'),
+        ]
+        for detail, why, opens_setup, guidance in cases:
+            with self.subTest(detail=detail):
+                lines = [{'type': 'thread.started', 'thread_id': 'fixture'}, {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Partial answer'}}, {'type': 'turn.failed', 'error': {'message': detail}}]
+                spawn = lambda args, **kwargs: SimpleNamespace(stdout=io.StringIO(''.join(json.dumps(l) + '\n' for l in lines)), returncode=1, wait=lambda: 1, poll=lambda: 1)
+                atticus.run.why = ''
+                with patch.object(atticus, 'codex_cli', return_value='/fixture/codex'), \
+                     patch.object(atticus, 'wait_commit', return_value=True), patch.object(atticus, 'say') as say, \
+                     patch.object(atticus, 'relay'), patch.object(atticus.signal, 'signal'), \
+                     patch.object(atticus.atexit, 'register'), patch.object(atticus.subprocess, 'Popen', side_effect=spawn), \
+                     patch.object(atticus, 'read_rows', return_value=[{'tool': 'exec', 'input': {'command': 'echo fixture'}}]):
+                    reply, _, _ = atticus.run_codex('fixture request')
+                self.assertEqual((atticus.run.ok, atticus.run.cmds, atticus.run.why), (False, [], why))
+                self.assertIn(guidance, reply)
+                if opens_setup: say.assert_called_once_with('!', 'setup')
+                else: say.assert_not_called()
+
+    def test_codex_install_failures_before_a_thread_open_setup(self):
+        from types import SimpleNamespace
+        for stderr, why in (('Error: spawn /opt/homebrew/lib/node_modules/@openai/codex/vendor/codex ENOENT', 'setup_needed'),   # a broken npm install
+                            ("error: unexpected argument '--ignore-rules' found", 'outdated'), ('Error: Unknown feature flag: unified_exec_tty', 'outdated')):
+            with self.subTest(stderr=stderr):
+                def spawn(args, **kwargs):
+                    kwargs['stderr'].write(stderr)
+                    return SimpleNamespace(stdout=io.StringIO(''), returncode=1, wait=lambda: 1, poll=lambda: 1)
+                atticus.run.why = ''
+                with patch.object(atticus, 'codex_cli', return_value='/fixture/codex'), \
+                     patch.object(atticus, 'wait_commit', return_value=True), patch.object(atticus, 'say'), \
+                     patch.object(atticus, 'relay'), patch.object(atticus.signal, 'signal'), \
+                     patch.object(atticus.atexit, 'register'), patch.object(atticus.subprocess, 'Popen', side_effect=spawn):
+                    reply, _, _ = atticus.run_codex('fixture request')
+                self.assertEqual((atticus.run.ok, atticus.run.why), (False, why))
+                self.assertIn('Update Codex' if why == 'outdated' else 'choose Set Up', reply)
+
+    def test_codex_gate_maps_its_tools_onto_the_shared_rules(self):
+        cases = [({'tool_name': 'Bash', 'tool_input': {'command': 'env FIXTURE=1 rm /tmp/file'}}, False, 'block'),   # hard denial, Safe mode off
+                 ({'tool_name': 'apply_patch', 'tool_input': {'command': '*** Begin Patch'}}, False, 'block'),   # file edits stay off
+                 ({'tool_name': 'write_stdin', 'tool_input': {'chars': 'x'}}, False, 'block'),
+                 ({'tool_name': 'view_image', 'tool_input': {'path': '/tmp/screen.png'}}, True, 'approve')]   # screen pictures need no Allow
+        for event, safe, verdict in cases:
+            with self.subTest(tool=event['tool_name']), tempfile.TemporaryDirectory() as root, \
+                 patch.dict(os.environ, {'ATTICUS_CLIENT': 'codex', 'ATTICUS_ASK': root}), patch.object(atticus, 'wait_commit', return_value=True), \
+                 patch.object(atticus, 'pref', side_effect=lambda k, d: safe if k == 'safe' else d), patch.object(atticus, 'ask_user') as ask, \
+                 patch('sys.stdin', io.StringIO(json.dumps(event))), patch('sys.stdout', new_callable=io.StringIO) as out:
+                atticus.gate()
+                self.assertEqual(json.loads(out.getvalue())['decision'], verdict)
+                ask.assert_not_called()
+
+    def test_codex_safe_mode_asks_before_shell_commands_even_helper_reads(self):
+        for command in ('echo hello', f'{atticus.ME} --look'):
+            event = {'tool_name': 'Bash', 'tool_input': {'command': command}}
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'ATTICUS_CLIENT': 'codex', 'ATTICUS_ASK': root}), \
+                 patch.object(atticus, 'wait_commit', return_value=True), patch.object(atticus, 'pref', return_value=True), \
+                 patch.object(atticus, 'ask_user', return_value='n') as ask, \
+                 patch('sys.stdin', io.StringIO(json.dumps(event))), patch('sys.stdout', new_callable=io.StringIO) as out:
+                atticus.gate()
+                self.assertFalse(Path(root, 'codex-tools.jsonl').exists())
+            ask.assert_called_once()
+            self.assertEqual(json.loads(out.getvalue())['decision'], 'block')
 
     def test_devin_auth_uses_status_exit_code(self):
         ok = subprocess.CompletedProcess([], 0, stdout='localized output')
@@ -1548,7 +1870,7 @@ print(json.dumps({{'type':'message_end','message':{{'role':'assistant','content'
                 p.stdin=io.StringIO(); p.ask=''; p.returncode=0
                 p.stdout=map(json.dumps,events+[{'type':'result','result':answer,'total_cost_usd':.001}])
                 with patch.object(atticus,'stop_claude') as stop, patch.object(atticus,'say'), patch.object(atticus,'preview_commands'):
-                    reply,cost,_=atticus.run('Fixture request'+(atticus.MODEL_OFFER if auto else ''),p,auto_work=auto)
+                    reply,cost,_=atticus.run('Fixture request'+(atticus.MODEL_OFFER if auto else ''),p)
                 self.assertEqual(reply,expected); self.assertEqual(atticus.run.ok,ok)
                 if events: self.assertEqual(atticus.run.observed[0]['result'],'Observed state 1')
                 stop.assert_not_called(); self.assertEqual(cost,.001)
@@ -1577,7 +1899,7 @@ print(json.dumps({{'type':'message_end','message':{{'role':'assistant','content'
         p=unittest.mock.Mock(); p.stdin=io.StringIO(); p.ask=''; p.returncode=0
         p.stdout=map(json.dumps,events+[{'type':'result','result':'A sourced answer.'}])
         with patch.object(atticus,'TURN',{}), patch.object(atticus,'stop_claude') as stop, patch.object(atticus,'say'), patch.object(atticus,'preview_commands'):
-            reply,_,_=atticus.run('A question'+atticus.MODEL_OFFER,p,auto_work=True)
+            reply,_,_=atticus.run('A question'+atticus.MODEL_OFFER,p)
         stop.assert_not_called(); self.assertFalse(atticus.run.work)
         self.assertEqual(reply,'A sourced answer.'); self.assertTrue(atticus.run.ok)
 
@@ -1590,7 +1912,7 @@ print(json.dumps({{'type':'message_end','message':{{'role':'assistant','content'
         p=unittest.mock.Mock(); p.stdin=io.StringIO(); p.ask=''; p.returncode=0; p.stdout=map(json.dumps,events)
         with patch.object(atticus,'TURN',{}), patch.object(atticus,'stop_claude') as stop, \
              patch.object(atticus,'say'), patch.object(atticus,'preview_commands'):
-            reply,cost,_=atticus.run('Research',p,auto_work=True)
+            reply,cost,_=atticus.run('Research',p)
         stop.assert_not_called(); self.assertEqual((reply,cost),('Research complete.',.001)); self.assertTrue(atticus.run.ok)
 
     def test_failed_tool_can_retry_another_method_on_haiku(self):
@@ -1602,7 +1924,7 @@ print(json.dumps({{'type':'message_end','message':{{'role':'assistant','content'
         p=unittest.mock.Mock(); p.stdin=io.StringIO(); p.ask=''; p.returncode=0; p.stdout=map(json.dumps,events)
         with patch.object(atticus,'TURN',{}), patch.object(atticus,'stop_claude') as stop, \
              patch.object(atticus,'say'), patch.object(atticus,'preview_commands'):
-            reply,_,_=atticus.run('Routine action'+atticus.MODEL_OFFER,p,auto_work=True)
+            reply,_,_=atticus.run('Routine action'+atticus.MODEL_OFFER,p)
         stop.assert_not_called(); self.assertEqual(reply,'Done another way.'); self.assertTrue(atticus.run.ok)
         self.assertEqual(atticus.run.cmds,['different method'])
 
@@ -1973,19 +2295,26 @@ time.sleep(30)
                     p.kill(); p.wait(timeout=3)
 
     def test_pi_sigterm_stops_its_descendant(self):
+        for name in ('pi', 'codex'):
+            with self.subTest(client=name):
+                self._external_sigterm_stops_its_descendant(name)
+
+    def _external_sigterm_stops_its_descendant(self, name):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             ready, survived = root / 'ready', root / 'survived'
             child = f'import time; from pathlib import Path; Path({str(ready)!r}).touch(); time.sleep(.6); Path({str(survived)!r}).touch()'
-            fake = root / 'pi'
+            fake = root / name
             fake.write_text(f'''#!{sys.executable}
 import subprocess, sys, time
+if sys.argv[1:] == ['--version']: raise SystemExit(0)   # Atticus checks the CLI starts before using it
 subprocess.Popen([sys.executable, '-c', {child!r}])
 time.sleep(30)
 ''')
             fake.chmod(0o755)
             runner = root / 'run.py'
-            runner.write_text("import atticus\natticus.pref=lambda k,d: 'pi' if k=='client' else False if k=='safe' else d\natticus.run_pi('test')\n")
+            runner.write_text(f"import atticus, os\nos.environ['PATH'] = {str(root)!r} + os.pathsep + os.environ['PATH']   # ahead of a real {name} in /opt/homebrew/bin or ~/.local/bin\n"
+                              f"atticus.pref=lambda k,d: {name!r} if k=='client' else False if k=='safe' else d\natticus.run_{name}('test')\n")
             p = subprocess.Popen([sys.executable, str(runner)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  env={**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
                                       'ATTICUS_DIR': str(root), 'PYTHONPATH': str(Path(atticus.ME).parent)})
@@ -1993,11 +2322,11 @@ time.sleep(30)
                 deadline = time.monotonic() + 15
                 while not ready.exists() and time.monotonic() < deadline:
                     time.sleep(.01)
-                self.assertTrue(ready.exists(), 'fake Pi never started')
+                self.assertTrue(ready.exists(), f'fake {name} never started')
                 p.send_signal(signal.SIGTERM)
                 p.wait(timeout=3)
                 time.sleep(.7)
-                self.assertFalse(survived.exists(), 'Pi child survived Stop')
+                self.assertFalse(survived.exists(), f'{name} child survived Stop')
             finally:
                 if p.poll() is None:
                     p.kill(); p.wait(timeout=3)
@@ -2269,7 +2598,7 @@ class BoxLookTests(unittest.TestCase):
         self.assertEqual(out.call_args_list[0].args[0], '✓ **Options:**\u2028\u20281. one two\u20282. three')
         self.assertEqual(out.call_args_list[1].args[0], '▸ Reading the page')
         self.assertIn('line.dropFirst(2).replacingOccurrences(of: "\\u{2028}", with: "\\n")', self.SOURCE)   # the app turns them back once
-        self.assertIn('LaTeX math: $inline$, $$display$$.', atticus.SYSTEM)
+        self.assertIn('LaTeX math: $inline$, $$display$$; all math, never a/b.', atticus.SYSTEM)
         self.assertIn('TeX math inside $…$ or $$…$$', atticus.DRAW_HELP)   # read only when drawing
         self.assertIn('≤3 short sentences, more if asked', atticus.SYSTEM)   # concise by default; detail only on request
         self.assertNotIn('plain text', atticus.SYSTEM.split('Final:', 1)[1].split('\n', 1)[0])
