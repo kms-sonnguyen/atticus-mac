@@ -20,6 +20,7 @@ class ArchiveTests(unittest.TestCase):
         meta = self.folder / 'metadata.json'
         meta.write_text(json.dumps({'started': 1791745200, 'title': 'Cedar budget', 'app': 'Zoom'})); meta.chmod(0o600)
         events = self.folder / 'events.jsonl'; events.touch(mode=0o600)
+        self.nofix = patch.object(atticus, 'meeting_fix'); self.nofix.start(); self.addCleanup(patch.stopall)   # recap tests: one meeting_call each
 
     def test_incremental_stream_survives_kill_and_torn_tail(self):
         script = "import atticus,time; atticus.meeting_append('fake-call', {'kind':'transcript','text':'Launch Friday','speaker':'You','seconds':12}); time.sleep(30)"
@@ -132,3 +133,59 @@ class ArchiveTests(unittest.TestCase):
         with patch.object(atticus.shutil,'which',return_value=None):
             result=atticus.meeting_finish('fake-call')
         self.assertIn('Survives cancellation',result['summary'])
+
+    def fixing(self, replies):
+        """Run meeting_finish with the real fix pass; replies answer the fix calls in order, then the recap."""
+        self.nofix.stop()
+        calls = []
+        def call(system, request, model=None, label=''):
+            calls.append((system, request, model))
+            reply = replies.pop(0)
+            if isinstance(reply, Exception): raise reply
+            return reply, {}
+        with patch.object(atticus.shutil, 'which', return_value='/fake/claude'), patch.object(atticus, 'meeting_call', side_effect=call), \
+             patch.object(atticus, 'dictate_words', return_value=['ticket', 'PR']):
+            return atticus.meeting_finish('fake-call'), calls
+
+    def test_fixes_misheard_terms_before_the_recap_and_keeps_what_was_heard(self):
+        atticus.meeting_append('fake-call', {'kind': 'transcript', 'text': 'Em đã tạo tích cực cho lỗi này rồi', 'speaker': 'You', 'seconds': 3})
+        atticus.meeting_append('fake-call', {'kind': 'transcript', 'text': 'Ok anh review por nhé', 'speaker': 'Zoom', 'seconds': 9})
+        fixes = '```json\n{"fixes":[{"n":0,"text":"Em đã tạo ticket cho lỗi này rồi"},{"n":1,"text":"Ok anh review PR nhé"}]}\n```'
+        result, calls = self.fixing([fixes, '```json\n{"summary":"Ticket made","action_items":[{"task":"Review the PR","owner":"Anh"}]}\n```'])
+        self.assertEqual([r['text'] for r in result['transcript']], ['Em đã tạo ticket cho lỗi này rồi', 'Ok anh review PR nhé'])
+        self.assertEqual(result['transcript'][0]['heard'], 'Em đã tạo tích cực cho lỗi này rồi')
+        self.assertIn('Glossary: ticket, PR', calls[0][1]); self.assertEqual(calls[0][2], 'sonnet')
+        self.assertIn('ticket cho lỗi', calls[1][1])   # the recap reads the fixed words
+        self.assertEqual((result['summary'], result['action_items']), ('Ticket made', ['Review the PR (Anh)']))
+        self.assertIn('Em đã tạo ticket', atticus.meeting_markdown(result))
+
+    def test_a_rewrite_or_translation_is_not_a_fix(self):
+        atticus.meeting_append('fake-call', {'kind': 'transcript', 'text': 'Hôm nay mình họp nhanh thôi nhé mọi người', 'seconds': 1})
+        atticus.meeting_append('fake-call', {'kind': 'transcript', 'text': 'Ừ', 'seconds': 2})
+        result, _ = self.fixing(['{"fixes":[{"n":0,"text":"Today we will have a quick meeting everyone"},{"n":1,"text":"Yes"},{"n":7,"text":"x"}]}',
+                                 '{"summary":"s","action_items":[]}'])
+        self.assertEqual([r['text'] for r in result['transcript']], ['Hôm nay mình họp nhanh thôi nhé mọi người', 'Yes'])   # one word of one: allowed
+        self.assertTrue(atticus.meeting_fix_kept('a b c d e f g h i j', 'a b c X e f g h i j'))
+        self.assertFalse(atticus.meeting_fix_kept('a b c d e f g h i j', 'a X Y Z W V g h i j'))
+
+    def test_a_failed_fix_keeps_heard_words_and_checked_lines_are_not_sent_again(self):
+        atticus.meeting_append('fake-call', {'kind': 'transcript', 'text': 'Next Relay là thứ sáu', 'seconds': 1})
+        result, calls = self.fixing([RuntimeError('offline'), '{"summary":"s","action_items":[]}'])
+        self.assertEqual(result['transcript'][0]['text'], 'Next Relay là thứ sáu'); self.assertEqual(len(calls), 2)
+        self.assertNotIn('corrections', (self.folder / 'events.jsonl').read_text())
+        atticus.meeting_append('fake-call', {'kind': 'transcript', 'text': 'Mai họp tiếp', 'seconds': 5})
+        result, calls = self.fixing(['{"fixes":[{"n":0,"text":"Next release là thứ sáu"}]}', '{"summary":"s2","action_items":[]}'])
+        self.assertEqual(result['transcript'][0]['text'], 'Next release là thứ sáu')
+        atticus.meeting_append('fake-call', {'kind': 'transcript', 'text': 'Por đã merge', 'seconds': 9})
+        result, calls = self.fixing(['{"fixes":[{"n":2,"text":"PR đã merge"}]}', '{"summary":"s3","action_items":[]}'])
+        self.assertNotIn('Next release', calls[0][1]); self.assertIn('2|Them: Por đã merge', calls[0][1])
+        self.assertEqual([r['text'] for r in result['transcript']], ['Next release là thứ sáu', 'Mai họp tiếp', 'PR đã merge'])
+
+    def test_long_meetings_are_fixed_in_chunks_and_partials_are_left_alone(self):
+        for n in range(40): atticus.meeting_append('fake-call', {'kind': 'transcript', 'text': f'dòng {n} ' + 'chữ ' * 60, 'seconds': n})
+        atticus.meeting_append('fake-call', {'kind': 'partial', 'you': 'chưa xong', 'seconds': 50})
+        result, calls = self.fixing(['{"fixes":[]}'] * 9 + ['{"summary":"s","action_items":[]}'])
+        sent = [c[1] for c in calls if c[0] == atticus.MEETING_FIX_SYSTEM]
+        self.assertGreater(len(sent), 1); self.assertTrue(all(len(t) < atticus.MEETING_FIX_CHUNK + 200 for t in sent))
+        self.assertNotIn('chưa xong', ''.join(sent))
+
