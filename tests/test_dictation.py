@@ -429,7 +429,7 @@ for (available, locales) in [(true, [Locale]()), (false, [en]), (true, [en])] {
             'DictationTranscriber DictationTranscriber',   # SpeechTranscriber not available on this Mac
             'SpeechTranscriber SpeechTranscriber'])
         prepare = source[source.index('    func prepareSpeech()'):source.index('    var text =')]
-        self.assertIn('locales = await DictationTranscriber.supportedLocales', prepare)
+        self.assertIn('let dictationLocales = await DictationTranscriber.supportedLocales', prepare)
         self.assertEqual(prepare.count('NSLog('), 1)
         self.assertIn('if let d = tr as? DictationTranscriber', source[source.index('    func beginSpeechSegment('):source.index('    func speechPiece(')])
 
@@ -471,12 +471,6 @@ for (available, locales) in [(true, [Locale]()), (false, [en]), (true, [en])] {
         start = source[source.index('    func start(dictate: Bool'):source.index('    func heard(')]
         self.assertIn('whisperReleasing = false', start)
         self.assertIn('engine.isRunning, !whisperReleasing else { return t.invalidate() }', start)
-
-    def test_whisper_empty_final_keeps_live_words(self):
-        source = (ROOT / 'Atticus.swift').read_text()
-        final = source[source.index('    func whisperFinal('):source.index('    func start(dictate: Bool')]
-        self.assertIn("let r = r.map { $0.count * 2 < live.count || $0.contains(\",\") && Whisper.echo($0, prompt: prompt) ? live : $0 }", final)  # empty or prompt-echo final keeps shown words
-        self.assertLess(final.index('let r = r.map'), final.index('self.speechPiece('))
 
     def test_whisper_prompt_echo_is_caught(self):
         # Nov 21, 2026: the first live words were "App, open" (the hint prompt said back), or an old dictated word
@@ -733,6 +727,7 @@ const classes = new Set(), body = { classList: { add: (...c) => c.forEach(x => c
 const document = { body, createElement: () => ({}) }, dn = { className: '', textContent: '', kids: [], append(...a) { this.kids.push(...a); } };
 let states = [], fits = 0, listening = true, boost = 2;
 const $ = id => id === 'dn' ? dn : { style: {} }, setState = s => states.push(s), fit = () => { fits++; }, post = () => {};
+const copyText = text => text;
 ''' + helper + 'const ui = {\n' + methods + r'''};
 const fail = m => { console.error(m); process.exit(1); }, state = () => ['finishing', 'done', 'said'].filter(c => classes.has(c)).join();
 classes.add('dictate', 'hearing', 'locked');

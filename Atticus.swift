@@ -194,9 +194,9 @@ enum Prefs {
             ["name": "Persuasive", "text": "Speak to feelings first: why it matters to them and what it means for them, a vivid picture or short story, then the fact that backs it."],
             ["name": "Technical", "text": "Precise terms, numbers and how it works. Name the tradeoff."],
             ["name": "Friendly", "text": "Warm and conversational, like talking to a colleague. Simple words."]],
-        "selection": true, "ahead": true, "aheadDelay": 0.7, "live": true, "screen": "auto", "openOn": "here", "workIn": "back", "miniScreen": true, "draw": true, "guideSteps": "auto", "pageJS": false,
+        "selection": true, "ahead": true, "aheadDelay": 0.7, "live": true, "screen": "auto", "openOn": "here", "workIn": "back", "miniScreen": true, "draw": true, "drawingsFollowScrolling": true, "guideSteps": "auto", "pageJS": false,
         "speak": true, "showAnswers": "stream", "autoCopy": false, "hideWhenSharing": true, "menuIcon": true, "circlePreview": true, "autoUpdate": true,
-        "learn": true, "safe": true, "pointer": false, "meeting": true, "meetingOnByDefault": true, "meetingSave": true, "meetingAuto": "sure", "meetingNudge": false, "meetingDetect": true, "learnMe": true, "saveChats": true, "stats": true, "tips": true, "support": true, "comeBack": true, "askMe": true, "meetingSummary": true, "typeRight": true, "talkMode": "hold", "uiLanguage": "auto", "speechModel": "speech", "whisperModel": "turbo", "whisperLanguage": "auto", "improve": false, "improveAsked": false, "draftInsert": "ask",
+        "learn": true, "safe": true, "pointer": false, "meeting": true, "meetingOnByDefault": true, "meetingSave": true, "meetingAuto": "sure", "meetingNudge": false, "meetingDetect": true, "learnMe": true, "saveChats": true, "stats": true, "tips": true, "support": true, "comeBack": true, "askMe": true, "meetingSummary": true, "typeRight": true, "talkMode": "hold", "uiLanguage": "auto", "speechModel": "speech", "whisperModel": "turbo", "whisperLanguage": "auto", "improve": false, "improveAsked": false, "draftInsert": "ask", "rewriteAuto": false, "rewriteCoached": false,
         "dictate": true, "keepReady": false, "dictateHotkeyCode": -1, "dictateHotkeyMods": 0, "dictateHotkeyLabel": "", "dictateMode": "cleanup", "dictateHistory": true, "dictateLearn": true, "dictateWords": [], "dictateFixes": [String: String](), "boxW": 500, "boxH": 420, "autoMinimize": true, "fullFold": false, "followPointer": true,
         "voiceRate": 196]   // say's words a minute; its own 175 dragged through spoken steps
     static let retiredKeys = ["quietAudio", "quietLevel", "autoCopy", "askMe", "corner", "linger", "soundStart", "soundRelease", "soundDone", "soundStop",
@@ -234,16 +234,27 @@ enum Prefs {
     static func bool(_ k: String) -> Bool { d[k] as? Bool ?? false }
     static func str(_ k: String) -> String { d[k] as? String ?? "" }
     static var uiLanguage: String { resolveUILanguage(str("uiLanguage")) }
-    static func resolveUILanguage(_ choice: String) -> String {
-        let language = choice == "auto" ? (Locale.preferredLanguages.first ?? "en") : choice
+    static func resolveUILanguage(_ choice: String, preferredLanguage: String? = Locale.preferredLanguages.first) -> String {
+        let language = choice == "auto" ? (preferredLanguage ?? "en") : choice
+        if isSimplifiedChinese(language) { return "zh-Hans" }
         let code = String(language.split(whereSeparator: { $0 == "-" || $0 == "_" }).first ?? "en")
         return ["it", "es", "fr", "de"].contains(code) ? code : "en"
+    }
+    static func isSimplifiedChinese(_ identifier: String) -> Bool {
+        let components = Locale.Language.Components(identifier: identifier)
+        guard components.languageCode?.identifier == "zh" else { return false }
+        if let script = components.script { return script.identifier == "Hans" }
+        return !["TW", "HK", "MO"].contains(components.region?.identifier ?? "")
     }
     static func num(_ k: String) -> Double { (d[k] as? NSNumber)?.doubleValue ?? 0 }
 }
 
 // Only an explicit language choice and the engine's own supported list can opt into non-English speech.
 func supportedSpeechLocale(_ locales: [Locale], language: String = Prefs.str("uiLanguage") == "auto" ? "en" : Prefs.uiLanguage) -> Locale {
+    if language == "zh-Hans" {
+        let simplified = locales.filter { Prefs.isSimplifiedChinese($0.identifier) }
+        return simplified.first { $0.region?.identifier == "CN" } ?? simplified.first ?? Locale(identifier: "en-US")
+    }
     guard language != "en", let locale = locales.first(where: { $0.language.languageCode?.identifier == language }) else { return Locale(identifier: "en-US") }
     return locale
 }
@@ -366,6 +377,7 @@ final class Mic: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     }
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let onBuffer, let desc = sample.formatDescription, let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc),
+              asbd.pointee.mSampleRate > 0, asbd.pointee.mChannelsPerFrame > 0, sample.numSamples > 0,
               let format = AVAudioFormat(streamDescription: asbd),
               let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sample.numSamples)) else { return }
         buf.frameLength = buf.frameCapacity
@@ -515,8 +527,9 @@ final class Whisper: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
 
     func warm() { _ = try? ensure() }
     func restart() { lock.lock(); let was = proc != nil; lock.unlock(); stop(); if was { warm() } }   // only a running server moves to the new model
-    func stop() {
+    func stop(ifCurrent startup: Task<Bool, Never>? = nil) {
         lock.lock(); defer { lock.unlock() }
+        if let startup, startup != up { return }   // an old listen must never kill a replacement server
         idle?.cancel(); idle = nil; up?.cancel(); up = nil
         proc?.terminate(); proc = nil; serving = nil   // the wrapper's trap takes its server down with it
     }
@@ -547,7 +560,7 @@ final class Whisper: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         try p.run()
         proc = p; port = free; serving = m.id; screens = vad; if using { inflight += 1 }
-        let t = Task.detached { await Self.waitReady(free) }
+        let t = Task.detached { await Self.waitReady(free, process: p) }
         up = t; return (t, free)
     }
     private func fetchVad() {   // caller holds lock; a wrong or half file never lands, and the next server start tries again
@@ -581,10 +594,11 @@ final class Whisper: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
         let ok = withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(s, $0, len) == 0 && getsockname(s, $0, &len) == 0 } }
         return ok ? Int(UInt16(bigEndian: a.sin_port)) : nil
     }
-    private static func waitReady(_ port: Int) async -> Bool {
+    var startup: Task<Bool, Never>? { lock.withLock { up } }
+    private static func waitReady(_ port: Int, process: Process) async -> Bool {
         let url = URL(string: "http://127.0.0.1:\(port)/")!
-        for _ in 0..<200 {   // 20 s: a cold disk read of the 1 GB model
-            if Task.isCancelled { return false }
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        while !Task.isCancelled && process.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
             var r = URLRequest(url: url); r.timeoutInterval = 0.5
             if let (_, resp) = try? await URLSession.shared.data(for: r), (resp as? HTTPURLResponse)?.statusCode == 200 { return true }
             try? await Task.sleep(nanoseconds: 100_000_000)
@@ -601,7 +615,8 @@ final class Whisper: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
         guard pcm.count > 16000 * 3 / 10, pcm.contains(where: { abs($0) > quiet }) else { return ("", nil) }
         let (up, port) = try ensure(using: true)
         defer { lock.withLock { inflight -= 1 } }
-        guard await up.value else { stop(); throw Failed("whisper-server didn’t start.") }   // the next try starts a fresh one
+        guard await up.value else { stop(ifCurrent: up); throw Failed("Whisper couldn’t start. Try again.") }   // the next try starts a fresh one
+        try Task.checkCancellation()
         let boundary = "atticus-\(UUID().uuidString)", lang = language ?? Prefs.str("whisperLanguage"), auto = lang.isEmpty || lang == "auto"
         // under 1.5 s auto-detect guesses wildly (a flash of Chinese): use the language last heard clearly, else the Mac's
         let sent = !auto ? lang : pcm.count >= 24000 ? "auto" : lock.withLock { heard } ?? Locale.current.language.languageCode?.identifier ?? "auto"
@@ -616,10 +631,17 @@ final class Whisper: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
         var r = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/inference")!)
         r.httpMethod = "POST"; r.timeoutInterval = 60
         r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let (data, resp) = try await URLSession.shared.upload(for: r, from: body)
-        lock.withLock { touch() }
-        guard (resp as? HTTPURLResponse)?.statusCode == 200, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw Failed(String(decoding: data.prefix(200), as: UTF8.self))
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await URLSession.shared.upload(for: r, from: body) }
+        catch {
+            if !Task.isCancelled { stop(ifCurrent: up) }
+            throw error
+        }
+        guard (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], json["error"] == nil,
+              json["text"] is String || json["segments"] is [[String: Any]] else {
+            NSLog("Whisper invalid response: HTTP %ld", (resp as? HTTPURLResponse)?.statusCode ?? 0)
+            throw Failed("Whisper couldn’t transcribe. Try again.")
         }
         if auto, pcm.count >= 32000, let top = (json["language_probabilities"] as? [String: Double])?.max(by: { $0.value < $1.value }), top.value > 0.8 {
             lock.withLock { heard = top.key }
@@ -690,6 +712,14 @@ final class Whisper: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
         func words(_ s: String) -> [Substring] { s.lowercased().split { !$0.isLetter && !$0.isNumber } }
         let heard = words(text), known = Set(words(prompt))
         return !heard.isEmpty && heard.allSatisfy(known.contains)
+    }
+    // Only successful decodes can fall back to the words already shown. A silent tail adds nothing.
+    static func finalText(_ result: String, live: String, prompt: String, earlier: Bool, pcm: [Float]) -> String? {
+        if result.isEmpty || result.count * 2 < live.count || result.contains(",") && echo(result, prompt: prompt) {
+            if !live.isEmpty { return live }
+            return result.isEmpty && earlier && !pcm.contains { abs($0) > 0.01 } ? "" : nil
+        }
+        return result
     }
     static func wav(_ pcm: [Float]) -> Data {   // 16 kHz mono 16-bit PCM
         var d = Data(capacity: 44 + pcm.count * 2)
@@ -1560,7 +1590,7 @@ struct TextSelection {
         guard let value = axAttribute(element, kAXParentAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
-    static func capture(_ app: NSRunningApplication? = NSWorkspace.shared.frontmostApplication, enabled: Bool = Prefs.bool("selection"), allowEmpty: Bool = false, keyboardFallback: Bool = false, onSecure: (() -> Void)? = nil) -> TextSelection? {
+    static func capture(_ app: NSRunningApplication? = NSWorkspace.shared.frontmostApplication, enabled: Bool = Prefs.bool("selection"), allowEmpty: Bool = false, keyboardFallback: Bool = false, onSecure: (() -> Void)? = nil, onLong: (() -> Void)? = nil) -> TextSelection? {
         guard enabled, AXIsProcessTrusted(), let app,
               app != .current else { return nil }
         let target = AXUIElementCreateApplication(app.processIdentifier)
@@ -1579,8 +1609,9 @@ struct TextSelection {
                     guard let value, r.location >= 0, r.length >= 0, r.location + r.length <= (value as NSString).length else { return nil }
                     return (value as NSString).substring(with: NSRange(location: r.location, length: r.length))
                 }
-                if let text = string(axAttribute(candidate, kAXSelectedTextAttribute)) ?? derived ?? (allowEmpty && range != nil ? "" : nil),
-                   allowEmpty || text.count <= 6000 {
+                let found = string(axAttribute(candidate, kAXSelectedTextAttribute)) ?? derived ?? (allowEmpty && range != nil ? "" : nil)
+                if let found, !allowEmpty && found.count > 6000 { onLong?() }   // more than an ask carries: the box says so instead of dropping it silently
+                else if let text = found {
                     let selection = TextSelection(element: candidate, focus: focus, app: app, text: text, range: range)
                     // nothing highlighted: keep it only as a cursor in a text box, where a draft can go
                     if !text.isEmpty && !allowEmpty || range != nil && (selection.editable || selection.pastable) { return selection }
@@ -1783,6 +1814,299 @@ final class DrawingMath: NSObject, WKScriptMessageHandler {
 }
 
 // Screen drawings use Quartz points throughout; each flipped view translates its own display origin.
+import ScreenCaptureKit
+
+// Window-local, original-image patches avoid drift and can be found again after scrolling back.
+// shortcut: fixed-scale patches hide on zoom/reflow; use feature tracking if those gestures need following.
+struct DrawingPatch {
+    static let side = 48
+    let pixels: [UInt8], origin: CGPoint
+    var position: CGPoint
+    var velocity = CGPoint.zero
+    private var fraction = CGPoint.zero, coarse: [Int32] = [], sums: [Int32] = [], contrast = 1.0
+    private var missedSince: Double?
+    mutating func hidden(afterMiss missed: Bool, now: Double) -> Bool {
+        guard missed else { missedSince = nil; return false }
+        if missedSince == nil { missedSince = now }
+        return now - missedSince! >= 0.2
+    }
+    init?<Image: RandomAccessCollection>(_ image: Image, width: Int, height: Int, rowBytes: Int? = nil, at: CGPoint) where Image.Element == UInt8, Image.Index == Int {
+        let rowBytes = rowBytes ?? width
+        guard rowBytes >= width, image.count >= rowBytes*height else { return nil }
+        let n = Self.side
+        guard width >= n, height >= n, at.x >= 0, at.y >= 0, at.x < CGFloat(width), at.y < CGFloat(height) else { return nil }
+        let x = min(width-n,max(0,Int(at.x)-n/2)), y = min(height-n,max(0,Int(at.y)-n/2))
+        var pixels = [UInt8](); pixels.reserveCapacity(n*n)
+        for row in 0..<n { pixels.append(contentsOf:image[(y+row)*rowBytes+x..<(y+row)*rowBytes+x+n]) }
+        let mean = pixels.reduce(0) { $0 + Double($1) } / Double(pixels.count)
+        guard pixels.reduce(0, { $0 + pow(Double($1)-mean,2) }) / Double(pixels.count) > 100 else { return nil }
+        self.pixels = pixels; origin = CGPoint(x:x,y:y); position = origin
+        // Error limits scale with the patch's own contrast (1 = bold text on white): faint content gives small errors everywhere.
+        contrast = pixels.reduce(0) { $0 + abs(Double($1)-mean) } / Double(pixels.count) / 60
+        coarse = (0..<n/4*n/4).map { i in (0..<16).reduce(Int32(0)) { $0 + Int32(pixels[(i/(n/4)*4+$1/4)*n+i%(n/4)*4+$1%4]) } }
+    }
+    // Offsets are exact (sub-pixel) or nil: a lost patch comes back only on a confident, unique, whole-patch match.
+    mutating func locate<Image: RandomAccessCollection>(_ image: Image, width: Int, height: Int, rowBytes: Int? = nil, wide: Bool, axis: Bool = false) -> CGPoint? where Image.Element == UInt8, Image.Index == Int {
+        let rowBytes = rowBytes ?? width
+        guard rowBytes >= width, image.count >= rowBytes*height else { return nil }
+        let n = Self.side, q = n/4
+        guard width >= n, height >= n else { return nil }
+        // A lost patch is found again only if unique along both axes through its last position, never in a small window.
+        let axis = axis || missedSince != nil && !wide
+        let px = Int(position.x), py = Int(position.y)
+        // Tracking may follow a patch a quarter past the edge; finding a lost one needs all of it in view.
+        let reacquire = missedSince != nil || wide || axis
+        let clip = reacquire ? 0 : q
+        let minX = -clip, maxX = width-n+clip, minY = -clip, maxY = height-n+clip
+        let radius = wide || axis ? max(width,height) : min(96,max(16,Int(max(abs(velocity.x),abs(velocity.y)))*2+8))
+        let left = max(minX,px-radius), right = min(maxX,px+radius)
+        let top = max(minY,py-radius), bottom = min(maxY,py+radius)
+        guard left <= right, top <= bottom else { return nil }
+        func full(_ x: Int, _ y: Int, _ limit: Int) -> Double {
+            let r0 = max(0,-y), r1 = min(n,height-y), c0 = max(0,-x), c1 = min(n,width-x)
+            let count = (r1-r0)*(c1-c0), cap = limit*count
+            var sum = 0
+            for row in r0..<r1 {
+                let p = row*n, f = (y+row)*rowBytes+x
+                for col in c0..<c1 { sum += abs(Int(pixels[p+col])-Int(image[f+col])) }
+                if sum > cap { return 255 }
+            }
+            return Double(sum)/Double(count)
+        }
+        if !reacquire, px >= 0, py >= 0, px <= width-n, py <= height-n, full(px,py,1) < 1 { velocity = .zero; return offset() }
+        // The first miss looks across the whole window at once: any jump is found this frame, and only if unique window-wide.
+        func retry() -> CGPoint? {
+            if !wide && !axis { return locate(image,width:width,height:height,rowBytes:rowBytes,wide:true) }
+            velocity = .zero; return nil
+        }
+        var best = 18.0, found: (Int,Int)?, second: (Int,Int)?, runner = 18.0
+        func consider(_ x: Int, _ y: Int, _ error: Double) {
+            if error < best {
+                if let p = found, abs(p.0-x)+abs(p.1-y) > 8 { runner = best; second = p }
+                best = error; found = (x,y)
+            } else if let p = found, abs(p.0-x)+abs(p.1-y) > 8, error < runner { runner = error; second = (x,y) }
+        }
+        // Coarse pass on 4x4 box sums: anti-aliased, so thin text still counts (sparse samples land on background).
+        func scan(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) {
+            guard x0 <= x1, y0 <= y1 else { return }
+            let sw = x1-x0+n, sh = y1-y0+n
+            if sums.count < sw*sh { sums = [Int32](repeating:0,count:sw*sh) }
+            sums.withUnsafeMutableBufferPointer { box in
+                for y in 0..<sh {
+                    guard y0+y >= 0 && y0+y < height else { for x in 0..<sw { box[y*sw+x] = 0 }; continue }
+                    var run: Int32 = 0
+                    let f = (y0+y)*rowBytes
+                    for x in 0..<sw {
+                        let ix = x0+x
+                        if ix >= 0 && ix < width { run += Int32(image[f+ix]) }
+                        if x >= 4 && ix >= 4 && ix-4 < width { run -= Int32(image[f+ix-4]) }
+                        box[y*sw+x] = run
+                    }
+                }
+                for x in 0..<sw {
+                    var run: Int32 = 0, ring = (Int32(0),Int32(0),Int32(0),Int32(0))
+                    for y in 0..<sh { let v = box[y*sw+x]; run += v-ring.0; ring = (ring.1,ring.2,ring.3,v); box[y*sw+x] = run }
+                }
+                coarse.withUnsafeBufferPointer { template in
+                    let cap = 18*16*q*q
+                    for y in Swift.stride(from:y0,through:y1,by:2) {
+                        for x in Swift.stride(from:x0,through:x1,by:2) {
+                            var sum = 0, count = 0
+                            for j in 0..<q where y+j*4 >= 0 && y+j*4+4 <= height {
+                                let r = (y-y0+j*4+3)*sw+x-x0+3
+                                for i in 0..<q where x+i*4 >= 0 && x+i*4+4 <= width { sum += abs(Int(template[j*q+i])-Int(box[r+i*4])); count += 1 }
+                                if sum > cap { break }
+                            }
+                            if count > 0 && sum <= cap { consider(x,y,Double(sum)/Double(count*16)) }
+                        }
+                    }
+                }
+            }
+        }
+        // On a jump, search a thin cross through the last position on this frame.
+        if axis { scan(left,right,max(top,py-4),min(bottom,py+4)); scan(max(left,px-4),min(right,px+4),top,bottom) }
+        else { scan(left,right,top,bottom) }
+        guard let p = found else { return retry() }
+        var errors = [Double](repeating:255,count:25), fine = 255.0, at = p
+        for dy in -2...2 { for dx in -2...2 {
+            let x = p.0+dx, y = p.1+dy
+            guard x >= minX, x <= maxX, y >= minY, y <= maxY else { continue }
+            let e = full(x,y,18); errors[(dy+2)*5+dx+2] = e
+            if e < fine { fine = e; at = (x,y) }
+        } }
+        // Uniqueness at full resolution: blurred text looks alike a few pixels over, distinct content does not.
+        var rival = 255.0
+        if let s = second, abs(s.0-at.0)+abs(s.1-at.1) > 8 {
+            for y in max(minY,s.1-1)...min(maxY,s.1+1) { for x in max(minX,s.0-1)...min(maxX,s.0+1) { rival = min(rival,full(x,y,40)) } }
+        }
+        guard fine < (reacquire ? 9 : 14)*contrast, rival > max(fine*(reacquire ? 1.6 : 1.35),fine+max(reacquire ? 1.5 : 1,(reacquire ? 3 : 2)*contrast)) else { return retry() }
+        // A V fit through the error on each side of the best pixel (the shape of a summed absolute difference):
+        // 2 pt capture steps become ~0.1 pt. An exact match needs none.
+        func vertex(_ a: Double, _ b: Double, _ c: Double) -> Double {
+            let d = max(a,c)-b
+            return b >= 1 && a < 255 && c < 255 && d > 0 ? max(-0.5,min(0.5,(a-c)/(2*d))) : 0
+        }
+        let cx = at.0-p.0+2, cy = at.1-p.1+2
+        fraction = CGPoint(x:cx > 0 && cx < 4 ? vertex(errors[cy*5+cx-1],fine,errors[cy*5+cx+1]) : 0,
+                           y:cy > 0 && cy < 4 ? vertex(errors[(cy-1)*5+cx],fine,errors[(cy+1)*5+cx]) : 0)
+        velocity = CGPoint(x:at.0-px,y:at.1-py)
+        position = CGPoint(x:at.0,y:at.1)
+        return offset()
+    }
+    private func offset() -> CGPoint { CGPoint(x:position.x+fraction.x-origin.x,y:position.y+fraction.y-origin.y) }
+}
+
+// Display-rate motion between captures: the mark moves with its content instead of trailing it by the capture pipeline.
+struct DrawingMotion {
+    var offset: CGPoint, time: Double, velocity = CGPoint.zero
+    private var step = CGPoint.zero
+    init(_ offset: CGPoint, at time: Double) { self.offset = offset; self.time = time }
+    mutating func measure(_ new: CGPoint, at t: Double) {
+        let dt = t-time
+        let raw = dt > 0 && dt < 0.1 ? CGPoint(x:(new.x-offset.x)/dt,y:(new.y-offset.y)/dt) : .zero
+        // Two agreeing frames make a velocity: a lone jump (a wheel line without smooth scrolling) predicts nothing.
+        func agree(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a*b > 0 ? (abs(a) < abs(b) ? a : b) : 0 }
+        velocity = CGPoint(x:agree(raw.x,step.x),y:agree(raw.y,step.y))
+        step = raw; offset = new; time = t
+    }
+    // Where the content is when the next display frame shows; with no capture for 2.5 frames it has stopped.
+    func offset(at target: Double, frame: Double) -> CGPoint {
+        let lead = target-time
+        guard lead > 0, lead <= frame*2.5 else { return offset }
+        return CGPoint(x:offset.x+velocity.x*lead,y:offset.y+velocity.y*lead)
+    }
+}
+
+final class DrawingFollow: NSObject, SCStreamOutput, SCStreamDelegate {
+    private let queue = DispatchQueue(label:"atticus.drawing-follow",qos:.userInitiated)
+    private var stream: SCStream?, captureStream: SCStream?, generation = 0
+    private var patches: [String:DrawingPatch] = [:], seeded = Set<String>(), nextRecovery = 0.0
+    private var anchors: [String:CGPoint] = [:], motions: [String:DrawingMotion] = [:], gone = Set<String>(), frames = 0, twins: [String:String] = [:]
+    private var scale: CGFloat = 1
+    private var revision = 0, captureRevision = 0
+    private var targetID: String?, bases: [String:CGPoint] = [:]
+    var changed: (([String:DrawingMotion],Set<String>) -> Void)?
+    func start(_ target: DrawingWindow, anchors: [String:CGPoint], baseline: [String:CGPoint]) {
+        revision += 1
+        let revision = revision
+        guard !anchors.isEmpty else { stop(); return }
+        if stream != nil, targetID == target.windowID {
+            queue.sync {
+                self.captureRevision = revision
+                self.anchors = anchors.mapValues { CGPoint(x:($0.x-target.bounds.minX)*scale,y:($0.y-target.bounds.minY)*scale) }
+                // Keep original patches when a streamed guide adds or redraws steps.
+                for key in anchors.keys where !seeded.contains(key) { bases[key] = baseline[key] ?? .zero }
+            }
+            return
+        }
+        stop()
+        let still = baseline.mapValues { DrawingMotion($0,at:0) }
+        guard CGPreflightScreenCaptureAccess() else { changed?(still,[]); return }
+        let token = generation
+        Task { @MainActor [weak self] in
+            let content = try? await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+            guard let self, generation == token else { return }
+            guard let window = content?.windows.first(where: { String($0.windowID) == target.windowID && $0.owningApplication?.processID == target.pid }) else { changed?(still,[]); return }
+            let cfg = SCStreamConfiguration(), scale = min(0.5,640/target.bounds.width)
+            cfg.width = max(2,Int(target.bounds.width*scale)/2*2); cfg.height = max(2,Int(target.bounds.height*scale)/2*2)
+            cfg.minimumFrameInterval = CMTime(value:1,timescale:Int32(NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60)); cfg.queueDepth = 2; cfg.showsCursor = false
+            cfg.ignoreShadowsSingleWindow = true; cfg.scalesToFit = true
+            cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            // A single-window filter contains no Atticus overlays or other apps' windows.
+            let capture = SCStream(filter:SCContentFilter(desktopIndependentWindow:window),configuration:cfg,delegate:self)
+            queue.sync {
+                self.captureRevision = revision
+                self.scale = CGFloat(cfg.width)/target.bounds.width
+                self.anchors = anchors.mapValues { CGPoint(x:($0.x-target.bounds.minX)*self.scale,y:($0.y-target.bounds.minY)*self.scale) }
+                self.captureStream = capture; self.bases = baseline
+            }
+            do {
+                try capture.addStreamOutput(self,type:.screen,sampleHandlerQueue:queue)
+                stream = capture; targetID = target.windowID; try await capture.startCapture()
+                if generation != token { try? await capture.stopCapture() }
+            } catch { if generation == token { stop(); changed?(still,[]) } }
+        }
+    }
+    func stop() {
+        generation += 1
+        let old = stream; stream = nil; targetID = nil
+        // Drain the serial processing queue before resetting its state.
+        queue.sync { captureStream = nil; patches = [:]; seeded = []; motions = [:]; gone = []; frames = 0; twins = [:]; nextRecovery = 0; anchors = [:]; bases = [:] }
+        if let old { Task { try? await old.stopCapture() } }
+    }
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.stream === stream else { return }
+            let keys = queue.sync { Set(self.anchors.keys) }; stop(); changed?([:],keys)
+        }
+    }
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard captureStream === stream, type == .screen, sample.isValid,
+              let info = (CMSampleBufferGetSampleAttachmentsArray(sample,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]])?.first,
+              let status = (info[.status] as? Int).flatMap(SCFrameStatus.init(rawValue:)) else { return }
+        let now = CACurrentMediaTime()
+        // When the frame reached the screen, on CACurrentMediaTime's clock: predictions count from here.
+        let shown = (info[.displayTime] as? UInt64).map { Double($0)*Self.ticks }.flatMap { $0 <= now && now-$0 < 0.1 ? $0 : nil } ?? now
+        if status == .idle {   // nothing moved: stop predicting motion
+            guard motions.values.contains(where: { $0.velocity != .zero }) else { return }
+            for key in motions.keys { motions[key]!.measure(motions[key]!.offset,at:shown) }
+            return post(gone)
+        }
+        guard status == .complete, let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
+        CVPixelBufferLockBaseAddress(buffer,.readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer,.readOnly) }
+        // Read SCK's luminance plane directly; only searched pixels are touched on the CPU.
+        guard CVPixelBufferGetPlaneCount(buffer) == 2,
+              let base = CVPixelBufferGetBaseAddressOfPlane(buffer,0)?.assumingMemoryBound(to:UInt8.self) else { return }
+        let width = CVPixelBufferGetWidthOfPlane(buffer,0), height = CVPixelBufferGetHeightOfPlane(buffer,0)
+        let rowBytes = CVPixelBufferGetBytesPerRowOfPlane(buffer,0)
+        let pixels = UnsafeBufferPointer(start:base,count:rowBytes*height)
+        let wide = now >= nextRecovery
+        if wide { nextRecovery = now+1 }
+        frames += 1
+        var hidden = Set<String>()
+        for (key,anchor) in anchors.sorted(by: { $0.key < $1.key }) {
+            if !seeded.contains(key) {
+                seeded.insert(key)
+                // A label anchored on its mark's target shares that mark's patch: one search, the same answer.
+                if let twin = patches.first(where: { anchors[$0.key] == anchor })?.key { twins[key] = twin; continue }
+                // A blank or out-of-window anchor stays visible; only a lost matched patch hides ink.
+                patches[key] = DrawingPatch(pixels,width:width,height:height,rowBytes:rowBytes,at:anchor)
+                if patches[key] != nil { motions[key] = DrawingMotion(bases[key] ?? .zero,at:shown); continue }
+            }
+            guard var patch = patches[key] else { continue }
+            // A hidden mark looks for its content every third frame; the whole window still once a second.
+            if gone.contains(key) && !wide && frames % 3 != 0 { hidden.insert(key); continue }
+            var offset = patch.locate(pixels,width:width,height:height,rowBytes:rowBytes,wide:false)
+            if offset == nil && wide { offset = patch.locate(pixels,width:width,height:height,rowBytes:rowBytes,wide:true) }
+            let hide = patch.hidden(afterMiss:offset == nil,now:now)
+            patches[key] = patch
+            if let offset {
+                motions[key, default:DrawingMotion(.zero,at:shown)].measure(CGPoint(x:offset.x/scale+(bases[key]?.x ?? 0),y:offset.y/scale+(bases[key]?.y ?? 0)),at:shown)
+            } else {
+                // Unsure: hold still where it was last matched; lost: hide.
+                motions[key] = motions[key].map { DrawingMotion($0.offset,at:$0.time) }
+                if hide { hidden.insert(key) }
+            }
+        }
+        for (key,twin) in twins {
+            let shift = CGPoint(x:(bases[key]?.x ?? 0)-(bases[twin]?.x ?? 0),y:(bases[key]?.y ?? 0)-(bases[twin]?.y ?? 0))
+            motions[key] = motions[twin].map { var m = $0; m.offset.x += shift.x; m.offset.y += shift.y; return m }
+            if hidden.contains(twin) { hidden.insert(key) }
+        }
+        gone = hidden
+        post(hidden)
+    }
+    private static let ticks: Double = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return Double(t.numer)/Double(t.denom)/1e9 }()
+    private func post(_ hidden: Set<String>) {
+        let result = motions, revision = captureRevision, stream = captureStream
+        DispatchQueue.main.async { [weak self, weak stream] in
+            guard let self, let stream, self.stream === stream, self.revision == revision else { return }
+            changed?(result,hidden)
+        }
+    }
+}
+
 final class DrawingPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -1833,18 +2157,50 @@ struct DrawingWindow: Decodable {
 final class DrawingView: NSView {
     override var isFlipped: Bool { true }
     var origin = CGPoint.zero
+    var trackingAnchors: [String:CGPoint] = [:]
+    var trackingLayers: [String:CALayer] = [:]
+    var originalHits: [(area: CGPath, step: Int, shape: Int)] = []
+    static func key(_ step: Int, _ shape: Int) -> String { "\(step):\(shape)" }
+    func follow(window delta: CGPoint, content: [String:CGPoint], hidden: Set<String>, clip: CGRect?) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        for (key, group) in trackingLayers {
+            let scroll = content[key] ?? .zero
+            group.setAffineTransform(CGAffineTransform(translationX:delta.x+scroll.x,y:delta.y+scroll.y))
+            group.isHidden = hidden.contains(key)
+            if let clip, content[key] != nil {
+                let mask = (group.mask as? CAShapeLayer) ?? CAShapeLayer()
+                mask.path = CGPath(rect:clip.offsetBy(dx:-origin.x-delta.x-scroll.x,dy:-origin.y-delta.y-scroll.y),transform:nil)
+                group.mask = mask
+            } else { group.mask = nil }
+        }
+        // Board text is deliberately outside the content groups.
+        for layer in layer?.sublayers ?? [] where layer.name == nil {
+            layer.setAffineTransform(CGAffineTransform(translationX:delta.x,y:delta.y))
+        }
+        hits = originalHits.compactMap { hit in
+            let key = Self.key(hit.step,hit.shape)
+            guard !hidden.contains(key) else { return nil }
+            let scroll = content[key] ?? .zero
+            var transform = CGAffineTransform(translationX:delta.x+scroll.x,y:delta.y+scroll.y)
+            guard var path = hit.area.copy(using:&transform) else { return nil }
+            if trackingLayers[key] != nil, content[key] != nil, let clip { path = path.intersection(CGPath(rect:clip.offsetBy(dx:-origin.x,dy:-origin.y),transform:nil)) }
+            guard path.boundingBoxOfPath.intersects(bounds) else { return nil }
+            return (path,hit.step,hit.shape)
+        }
+        CATransaction.commit()
+    }
     var visibleArea: CGRect?   // global Quartz work area for this display, excluding menu bar and Dock: where names go
     var workArea: CGRect { visibleArea ?? display }
     var display: CGRect { bounds.offsetBy(dx:origin.x,dy:origin.y) }   // marks show over the menu bar and Dock too, so a ring around a target beside them stays whole
     func constrainInk() {
         if visibleArea != nil, let screen = window?.screen { visibleArea = ScreenDrawing.visibleArea(screen) }
-        wantsLayer = true
+        wantsLayer = true; layer?.masksToBounds = true
     }
     var inputStart: ((CGPoint) -> Void)?, inputMove: ((CGPoint) -> Void)?, inputEnd: ((CGPoint) -> Void)?, inputHover: ((CGPoint?) -> Void)?
     var pick: ((CGPoint) -> Void)?
     var deferredLabels: [String] = []
     var hits: [(area: CGPath, step: Int, shape: Int)] = []   // local points: what a click on each mark selects
-    func reset() { layer?.sublayers?.forEach { $0.removeFromSuperlayer() }; hits = []; deferredLabels = [] }
+    func reset() { layer?.sublayers?.forEach { $0.removeFromSuperlayer() }; hits = []; originalHits = []; trackingLayers = [:]; trackingAnchors = [:]; deferredLabels = [] }
     var card: CGRect?
     static let cardColor = NSColor(calibratedRed:0.09,green:0.10,blue:0.12,alpha:1)
     func renderCard(_ frame: CGRect?) {   // under every step's marks; Plip's sketch card, dark like the box in either appearance
@@ -1867,9 +2223,10 @@ final class DrawingView: NSView {
     }
     func mark(at p: CGPoint) -> (bounds: CGRect, step: Int, shape: Int)? {
         let l = CGPoint(x:p.x-origin.x, y:p.y-origin.y)
+        guard bounds.contains(l) else { return nil }
         return hits.last { $0.area.contains(l) }.map { ($0.area.boundingBoxOfPath.offsetBy(dx:origin.x,dy:origin.y), $0.step, $0.shape) }
     }
-    var hitBounds: [CGRect] { hits.map { $0.area.boundingBoxOfPath.offsetBy(dx:origin.x,dy:origin.y) } }
+    var hitBounds: [CGRect] { hits.map { $0.area.boundingBoxOfPath.intersection(bounds).offsetBy(dx:origin.x,dy:origin.y) }.filter { !$0.isNull } }
     func highlight(_ selected: (step: Int, shape: Int)?) {   // the selected mark: an accent ring, like a selection anywhere on the Mac
         layer?.sublayers?.filter { $0.name == "pick" }.forEach { $0.removeFromSuperlayer() }
         guard let selected else { return }
@@ -1883,7 +2240,6 @@ final class DrawingView: NSView {
     // A whiteboard of large text lines on one dark panel; earlier steps' lines stay, a little quieter.
     func renderBoard(_ frame: CGRect, _ lines: [ScreenDrawing.BoardLine], current: Int, animate: Bool) {
         constrainInk()
-        guard workArea.intersects(frame) else { return }
         let local = frame.offsetBy(dx:-origin.x,dy:-origin.y), bg = CAShapeLayer()
         bg.path = CGPath(roundedRect:local,cornerWidth:14,cornerHeight:14,transform:nil); bg.fillColor = NSColor(calibratedWhite:0.08,alpha:1).cgColor
         bg.strokeColor = NSColor.white.withAlphaComponent(0.22).cgColor; bg.lineWidth = 0.5
@@ -1896,7 +2252,9 @@ final class DrawingView: NSView {
             else if animate {
                 let fade = CABasicAnimation(keyPath:"opacity"); fade.fromValue = 0; fade.toValue = 1; fade.duration = 0.3; text.add(fade,forKey:"write")
             }
-            layer?.addSublayer(text); hits.append((CGPath(rect:text.frame.insetBy(dx:-4,dy:-2),transform:nil),line.step,line.shape))
+            layer?.addSublayer(text)
+            let entry = (CGPath(rect:text.frame.insetBy(dx:-4,dy:-2),transform:nil),line.step,line.shape)
+            originalHits.append(entry); hits.append(entry)
         }
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -1922,10 +2280,9 @@ final class DrawingView: NSView {
         if !append { reset() }
         let indexed = shapes.enumerated().compactMap { index, shape -> (Int, DrawingShape)? in
             guard let area = visibleArea else { return (index, shape) }
-            let physical = display
-            let anchor = (shape.at ?? shape.rect ?? shape.points?.first).map { CGPoint(x:$0[0],y:$0[1]) }
-            guard anchor.map({ $0.x >= physical.minX && $0.x <= physical.maxX && $0.y >= physical.minY && $0.y <= physical.maxY }) ?? true else { return nil }
-            return (index, ScreenDrawing.placed(shape,in:area))
+            let point = (shape.at ?? shape.rect ?? shape.points?.first).map { CGPoint(x:$0[0],y:$0[1]) }
+            let home = point.flatMap { p in NSScreen.screens.first { CGDisplayBounds($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()).contains(p) } }.map(ScreenDrawing.visibleArea) ?? area
+            return (index, ScreenDrawing.placed(shape,in:home))
         }
         let shapes = indexed.map { $0.1 }
         let colors = ScreenDrawing.colors
@@ -1948,21 +2305,24 @@ final class DrawingView: NSView {
         }
         let keepOff = targets.map { $0.insetBy(dx:-ScreenDrawing.gap,dy:-ScreenDrawing.gap) } + shapes.compactMap { s in s.rect.map { _ in ScreenDrawing.outline(s,among:ink) } }
         let geometry = ScreenDrawing.markBounds(shapes,avoiding:avoid) + occupied
-        let screen = workArea
+        var contentAnchors: [Int:CGPoint] = [:]
         var labels: [Int:(text:NSAttributedString,image:NSImage?,box:CGRect,size:CGSize,anchor:CGPoint)] = [:]
         var connections: [Int:[Int:CGRect]] = [:]
         // Plip buddy/draw.py:804-812,1261-1267: name an arrow along its endpoint direction, then connect its placed pill.
         for (i,shape) in shapes.enumerated() where shape.kind == "label" {
             guard let at = shape.at else { continue }
             let color = colors[shape.color ?? "red"] ?? .systemRed
-            let size = ScreenDrawing.labelSize(shape.size,display:bounds.height) * (DrawingMath.contains(shape.text ?? "") ? 1.4 : 1)
+            let point = CGPoint(x:at[0],y:at[1])
+            let home = NSScreen.screens.first { CGDisplayBounds($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()).contains(point) }
+            let screen = display.contains(point) ? workArea : home.map(ScreenDrawing.visibleArea) ?? workArea
+            let dimensions = display.contains(point) ? bounds.size : home?.frame.size ?? bounds.size
+            let size = ScreenDrawing.labelSize(shape.size,display:dimensions.height) * (DrawingMath.contains(shape.text ?? "") ? 1.4 : 1)
             let plain = NSFont.systemFont(ofSize:size,weight:.semibold), font = plain.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor:$0,size:size) } ?? plain
             let attributes: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:color]
             let text = NSAttributedString(string:shape.text ?? "",attributes:attributes)
-            let image = DrawingMath.image(text,width:bounds.width-30)
-            let measured = image?.size ?? text.boundingRect(with:CGSize(width:bounds.width-30,height:.greatestFiniteMagnitude),options:[.usesLineFragmentOrigin,.usesFontLeading]).size
+            let image = DrawingMath.image(text,width:dimensions.width-30)
+            let measured = image?.size ?? text.boundingRect(with:CGSize(width:dimensions.width-30,height:.greatestFiniteMagnitude),options:[.usesLineFragmentOrigin,.usesFontLeading]).size
             let textSize = CGSize(width:ceil(measured.width)+2,height:ceil(measured.height)), pill = CGSize(width:textSize.width+16,height:textSize.height+6)
-            let point = CGPoint(x:at[0],y:at[1])
             var connection = shapes.indices.flatMap { k -> [(Int,Int,CGPoint,CGPoint)] in
                 guard let p = connector(k) else { return [] }
                 return shapes[k].kind == "arrow" ? [(k,0,p[0],p[1]),(k,1,p[1],p[0])] : [(k,0,p[0],p[1])]
@@ -1985,6 +2345,10 @@ final class DrawingView: NSView {
                 ?? ScreenDrawing.labelBox(pill,at:anchor,keepOff:keep,in:screen.insetBy(dx:6,dy:6))
             guard !placed.isNull else { deferredLabels.append(shape.text ?? ""); continue }
             labels[i] = (text,image,placed,textSize,anchor)
+            if let along, let end = connector(along)?.last { contentAnchors[i] = end }
+            else if let near = targets.min(by: { hypot($0.midX-anchor.x,$0.midY-anchor.y) < hypot($1.midX-anchor.x,$1.midY-anchor.y) }), near.insetBy(dx:-160,dy:-160).contains(anchor) {
+                contentAnchors[i] = CGPoint(x:near.midX,y:near.midY)
+            } else { contentAnchors[i] = anchor }
             // a pill pushed off its arrow's end gets a leader; the arrow keeps the line it was given (a number line once bent toward its moved name)
             if let c = connection, ScreenDrawing.holdsEnd(placed,end:c.2,other:c.3) { connections[c.0,default:[:]][c.1] = placed }
         }
@@ -1992,10 +2356,22 @@ final class DrawingView: NSView {
         var rendered: [Int:CGRect] = [:], currentShape = 0
         func add(_ l: CALayer, _ frame: CGRect, quiet: Bool = true) {   // a dimmed step's ink goes quiet; its names stay readable
             let global = frame.offsetBy(dx:origin.x,dy:origin.y)
-            guard display.intersects(global) else { return }
             let visible = global.intersection(display)
             rendered[currentShape] = (rendered[currentShape] ?? .null).union(visible)
-            if dim && quiet { l.opacity = 0.5 }; layer?.addSublayer(l); drawn = drawn.union(visible)
+            if dim && quiet { l.opacity = 0.5 }
+            let key = Self.key(step,indexed[currentShape].0)
+            if trackingLayers[key] == nil {
+                let group = CALayer(); group.name = key; layer?.addSublayer(group); trackingLayers[key] = group
+                let shape = shapes[currentShape]
+                let anchor: CGPoint?
+                if let r = shape.rect { anchor = CGPoint(x:r[0]+r[2]/2,y:r[1]+r[3]/2) }
+                else if let p = contentAnchors[currentShape] ?? connector(currentShape)?.last { anchor = p }
+                else if let p = shape.at ?? shape.points?.last { anchor = CGPoint(x:p[0],y:p[1]) }
+                else { anchor = nil }
+                trackingAnchors[key] = anchor
+            }
+            trackingLayers[key]?.zPosition = max(trackingLayers[key]?.zPosition ?? 0,l.zPosition)
+            trackingLayers[key]?.addSublayer(l); drawn = drawn.union(visible)
         }
         func pop(_ l: CALayer) {   // a label shows once its mark's ink is down
             guard animate else { return }
@@ -2005,12 +2381,17 @@ final class DrawingView: NSView {
             }
         }
         func hit(_ area: CGPath, _ shape: Int) {   // strokes take clicks near the line only, so the target inside a ring stays clickable
-            if bounds.intersects(area.boundingBoxOfPath) {
-                hits.append((bounds.contains(area.boundingBoxOfPath) ? area : area.intersection(CGPath(rect:bounds,transform:nil)),step,indexed[shape].0))
-            }
+            let entry = (area,step,indexed[shape].0)
+            originalHits.append(entry)   // keep off-display geometry so window movement can bring it onto this display
+            if area.boundingBoxOfPath.intersects(bounds) { hits.append(entry) }
         }
         for (i, shape) in shapes.enumerated() where shape.kind != "text" {
             currentShape = i
+            let anchor = (shape.at ?? shape.rect ?? shape.points?.first).map { CGPoint(x:$0[0],y:$0[1]) }
+            let display = anchor.flatMap { p in NSScreen.screens.map { screen -> CGRect in
+                let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()
+                return CGDisplayBounds(id)
+            }.first { $0.contains(p) } } ?? self.display
             let color = colors[shape.color ?? "red"] ?? .systemRed
             let path = CGMutablePath()
             var hand = ScreenDrawing.Hand((shape.rect.map { [[$0[0],$0[1]],[$0[2],$0[3]]] } ?? shape.points ?? []).map { CGPoint(x:$0[0],y:$0[1]) })
@@ -2071,7 +2452,6 @@ final class DrawingView: NSView {
                     add(word,box,quiet:false); hit(CGPath(rect:box,transform:nil),i); pop(word); pen += 0.18; continue
                 }
                 if shape.kind == "label" {
-                    guard screen.contains(point) else { continue }
                     guard let layout = labels[i] else { continue }
                     let (text,image,placed,textSize,anchor) = layout
                     let box = placed.offsetBy(dx:-origin.x,dy:-origin.y)
@@ -2236,7 +2616,64 @@ final class DrawingCalloutView: NSView {
     @objc func nextStep() { onNext?() }
     @objc func backStep() { onBack?() }
 }
-final class ScreenDrawing {
+final class ScreenDrawing: NSObject {
+    let follow = DrawingFollow()
+    var displayLink: CADisplayLink?, linkedScreen: NSScreen?
+    var followDirty = false, followNotify = false
+    var followScrolling: () -> Bool = { true }
+    var windowDelta = CGPoint.zero, contentOffsets: [String:CGPoint] = [:], hiddenMarks = Set<String>(), motions: [String:DrawingMotion] = [:]
+    var baseHit: CGRect?
+    var followAnchors: [String:CGPoint] = [:], lostSince: Date?, following = false
+    func applyFollow() {
+        guard let target else { return }
+        for panel in panels {
+            guard let view = panel.contentView as? DrawingView else { continue }
+            view.follow(window:windowDelta,content:contentOffsets,hidden:hiddenMarks,clip:following ? target.bounds : nil)
+            view.highlight(selected)
+        }
+        if let baseHit {
+            let anchor = followAnchors.filter { $0.key.hasPrefix("\(index):") }.min { hypot($0.value.x-baseHit.midX,$0.value.y-baseHit.midY) < hypot($1.value.x-baseHit.midX,$1.value.y-baseHit.midY) }
+            let offset = anchor.flatMap { contentOffsets[$0.key] } ?? .zero
+            hit = anchor.map { hiddenMarks.contains($0.key) } == true ? nil : baseHit.offsetBy(dx:windowDelta.x+offset.x,dy:windowDelta.y+offset.y)
+        }
+        occupied = panels.flatMap { ($0.contentView as? DrawingView)?.hitBounds ?? [] } + (calloutLayout.map { [$0.card] } ?? [])
+        focus = occupied.reduce(CGRect.null) { $0.union($1) }; followNotify = true
+    }
+    func startFollowing() {
+        guard request?.card == nil, var target else { return }
+        let anchors = panels.compactMap { $0.contentView as? DrawingView }.reduce(into:[String:CGPoint]()) { result, view in
+            result.merge(view.trackingAnchors) { first,_ in first }
+        }
+        // A target that holds the marks stays, even when covered; one that misses them was a wrong guess.
+        if followAnchors.isEmpty, windowDelta == .zero, anchors.values.filter(target.bounds.contains).count*2 < anchors.count {
+            let windows: [[String:Any]] = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+            if let under = Self.window(under:Array(anchors.values),in:windows.filter { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value != getpid() }) {
+                target = under; self.target = under
+            }
+        }
+        let enabled = followScrolling()
+        guard enabled != following || anchors != followAnchors else { applyFollow(); return }
+        following = enabled; followAnchors = anchors
+        hiddenMarks.formIntersection(anchors.keys)
+        if anchors.isEmpty { lostSince = nil }
+        // A redraw keeps existing offsets; seed new patches at the positions actually on screen.
+        let positions = anchors.mapValues { CGPoint(x:$0.x+windowDelta.x,y:$0.y+windowDelta.y) }
+        let baseline = motions.isEmpty ? contentOffsets : motions.mapValues(\.offset)
+        follow.changed = { [weak self] motions, hidden in
+            guard let self, active else { return }
+            followDirty = followDirty || hiddenMarks != hidden || self.motions.mapValues(\.offset) != motions.mapValues(\.offset)
+            self.motions = motions
+            hiddenMarks = hidden
+            if !anchors.isEmpty && hidden.count == anchors.count { if lostSince == nil { lostSince = Date() } }
+            else { lostSince = nil }
+        }
+        if enabled {
+            follow.start(target,anchors:positions.map { key,point in
+                (key,CGPoint(x:point.x+(baseline[key]?.x ?? 0),y:point.y+(baseline[key]?.y ?? 0)))
+            }.reduce(into:[:]) { $0[$1.0] = $1.1 },baseline:baseline)
+        } else { follow.stop(); hiddenMarks = []; lostSince = nil }
+        applyFollow()
+    }
     var panels: [DrawingPanel] = [], request: DrawingRequest?, index = 0
     var inputPanels: [DrawingPanel] = []   // Point at your screen draws under the guide, so a guide stays up while the user marks
     var calloutPanel: DrawingPanel?
@@ -2280,7 +2717,18 @@ final class ScreenDrawing {
         guard let r = request, let data = try? JSONEncoder().encode(r.steps), var steps = try? JSONSerialization.jsonObject(with:data) as? [[String:Any]] else { return nil }
         for i in steps.indices {
             if let shapes = steps[i]["shapes"] as? [[String:Any]] {
-                steps[i]["shapes"] = shapes.map { $0.filter { $0.key != "geometry" } }
+                steps[i]["shapes"] = shapes.enumerated().compactMap { j,shape -> [String:Any]? in
+                    let key = DrawingView.key(i,j)
+                    guard !hiddenMarks.contains(key) else { return nil }
+                    var shape = shape.filter { $0.key != "geometry" }
+                    let scroll = contentOffsets[key] ?? .zero
+                    let dx = windowDelta.x+scroll.x, dy = windowDelta.y+scroll.y
+                    for field in ["rect","at"] {
+                        if var p = shape[field] as? [Double], p.count >= 2 { p[0] += dx; p[1] += dy; shape[field] = p }
+                    }
+                    if let points = shape["points"] as? [[Double]] { shape["points"] = points.map { [$0[0]+dx,$0[1]+dy] } }
+                    return shape
+                }
             }
         }
         return ["steps":steps, "shown":index+1]
@@ -2709,7 +3157,10 @@ final class ScreenDrawing {
         showStep()
         let shown = active && (!r.teaching || calloutPanel?.isVisible == true)
         if let path = r.receipt { try? (shown ? "shown" : "The target changed; read again.").write(toFile:path,atomically:true,encoding:.utf8) }
-        if active { timer = Timer.scheduledTimer(withTimeInterval:0.15,repeats:true) { [weak self] _ in self?.tick() } }
+        if active {
+            timer = Timer.scheduledTimer(withTimeInterval:0.15,repeats:true) { [weak self] _ in self?.tick() }
+            linkFollowing()
+        }
         return active
     }
     // The streamed guide on screen, grown by a step or with a longer caption: the shown step stays; anything else starts over.
@@ -2738,6 +3189,8 @@ final class ScreenDrawing {
         if wasActive && !replacing { navigated?(true) }
         if !replacing, let guide = request?.guide { dismissedGuide = guide }
         if !replacing, let path = request?.cancelFile { try? "cancelled".write(toFile:path,atomically:true,encoding:.utf8) }
+        displayLink?.invalidate(); displayLink = nil; linkedScreen = nil; followDirty = false; followNotify = false
+        follow.stop(); followAnchors = [:]; contentOffsets = [:]; motions = [:]; hiddenMarks = []; windowDelta = .zero; lostSince = nil; following = false
         DrawingMath.reset()
         timer?.invalidate(); timer = nil; monitors.forEach(NSEvent.removeMonitor); monitors.removeAll()
         stopVoice(); panels.forEach { $0.close() }; panels.removeAll(); calloutPanel?.close(); calloutPanel = nil
@@ -2880,7 +3333,7 @@ final class ScreenDrawing {
             calloutLayout = nil
             stopVoice(); calloutPanel?.close(); calloutPanel = nil; textPageCount = 1
         }
-        let step = r.steps[index]; target = r.target; hit = step.hit.map(Self.rect); element = nil; originalValue = nil
+        let step = r.steps[index]; if target == nil { target = r.target }; hit = step.hit.map { Self.rect($0).offsetBy(dx:windowDelta.x,dy:windowDelta.y) }; element = nil; originalValue = nil
         var shapes = step.shapes
         if let label = step.target {
             do {
@@ -2890,8 +3343,8 @@ final class ScreenDrawing {
                 target = window; hit = frame; element = e
                 if let e { originalValue = readValue(e) }
                 for i in shapes.indices {
-                    if ["rect","circle"].contains(shapes[i].kind), shapes[i].rect == nil { shapes[i].rect = [frame.minX,frame.minY,frame.width,frame.height] }
-                    if ["label","pointer"].contains(shapes[i].kind), shapes[i].at == nil { shapes[i].at = [frame.midX,frame.midY] }
+                    if ["rect","circle"].contains(shapes[i].kind), shapes[i].rect == nil { shapes[i].rect = [frame.minX-windowDelta.x,frame.minY-windowDelta.y,frame.width,frame.height] }
+                    if ["label","pointer"].contains(shapes[i].kind), shapes[i].at == nil { shapes[i].at = [frame.midX-windowDelta.x,frame.midY-windowDelta.y] }
                 }
             } catch { status?("The screen changed. Ask again to continue."); clear(); return }
         }
@@ -2899,6 +3352,7 @@ final class ScreenDrawing {
         if !r.teaching {
             guard Self.current(target) else { clear(); return }
         }
+        baseHit = hit?.offsetBy(dx:-windowDelta.x,dy:-windowDelta.y)
         let animate = forward && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if panels.count != NSScreen.screens.count {
             panels.forEach { $0.close() }; panels.removeAll()
@@ -2949,8 +3403,17 @@ final class ScreenDrawing {
         let now = Date()
         if !mathOnly { deadline = r.teaching ? .distantFuture : now.addingTimeInterval(step.timeout ?? 60); ready = now.addingTimeInterval(0.35); shownAt = now }
         if !mathOnly, let guide = r.guide { NSLog("Ask timing: step %d of %@ shown at %.3f", index, guide, now.timeIntervalSince1970) }   // beside log.jsonl's started and draw_step_secs
+        startFollowing()
+        let placedHits = panels.compactMap { $0.contentView as? DrawingView }.flatMap { view in
+            view.originalHits.map { h -> (CGRect,Int) in
+                let offset = contentOffsets[DrawingView.key(h.step,h.shape)] ?? .zero
+                let frame = h.area.boundingBoxOfPath.offsetBy(dx:windowDelta.x+offset.x,dy:windowDelta.y+offset.y).intersection(view.bounds)
+                return (frame.offsetBy(dx:view.origin.x,dy:view.origin.y),h.step)
+            }
+        }.filter { !$0.0.isNull }
+        marks = placedHits.filter { $0.1 == index }.reduce(CGRect.null) { $0.union($1.0) }
         let words = cardText(step.say,shapes)
-        calloutAvoid = earlier + [boardFrame,hit,card].compactMap { $0 } + panels.flatMap { ($0.contentView as? DrawingView)?.hitBounds ?? [] }
+        calloutAvoid = [boardFrame?.offsetBy(dx:windowDelta.x,dy:windowDelta.y),hit,card].compactMap { $0 } + placedHits.map { $0.0 }
         if !words.isEmpty || r.steps.count > 1 {
             showCallout(words,step:index+1,total:r.steps.count,marks:marks.isNull ? shapeBounds(shapes) ?? target.bounds : marks,avoid:calloutAvoid)
         }
@@ -2993,19 +3456,67 @@ final class ScreenDrawing {
         if let path = r.cancelFile { try? "clicked".write(toFile:Self.clickFile(path),atomically:true,encoding:.utf8) }
         if index+1 < r.steps.count { index += 1; showStep(); waited?() } else if !r.teaching { clear() }
     }
-    static func current(_ target: DrawingWindow) -> Bool {
-        let infos = CGWindowListCopyWindowInfo(.optionOnScreenOnly,kCGNullWindowID) as? [[String:Any]] ?? []
+    // The window the marks are drawn on: the topmost ordinary window under most of them. The front app can be a prompt
+    // or panel with no window there, and then the next window in line is not the one the user is looking at.
+    static func window(under points: [CGPoint], in windows: [[String:Any]]) -> DrawingWindow? {
+        func frame(_ w: [String:Any]) -> CGRect? { (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation:$0) } }
+        let ids = points.compactMap { p in windows.first { ($0[kCGWindowLayer as String] as? Int) == 0 && ($0[kCGWindowAlpha as String] as? Double ?? 1) > 0 && frame($0)?.contains(p) == true }?[kCGWindowNumber as String] as? NSNumber }
+        guard let id = ids.max(by: { a,b in ids.filter { $0 == a }.count < ids.filter { $0 == b }.count }),
+              let w = windows.first(where: { ($0[kCGWindowNumber as String] as? NSNumber) == id }),
+              let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, let f = frame(w) else { return nil }
+        return DrawingWindow(pid:pid,windowID:id.stringValue,windowFrame:[f.minX,f.minY,f.width,f.height])
+    }
+    static func currentFrame(_ target: DrawingWindow) -> CGRect? {
+        let infos = CGWindowListCopyWindowInfo(.optionIncludingWindow,CGWindowID(target.windowID) ?? 0) as? [[String:Any]] ?? []
         guard let info = infos.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.stringValue == target.windowID && ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid }),
-              let bounds = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation:bounds), frame == target.bounds else { return false }
-        return true
+              info[kCGWindowIsOnscreen as String] as? Bool == true,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation:bounds) else { return nil }
+        return frame
+    }
+    static func current(_ target: DrawingWindow) -> Bool { currentFrame(target) == target.bounds }
+    static func movement(from old: CGRect, to new: CGRect) -> CGPoint? {
+        guard old.size == new.size else { return nil }
+        return CGPoint(x:new.minX-old.minX,y:new.minY-old.minY)
+    }
+    // Keep AX/guide work on tick(); only geometry runs at display cadence.
+    func linkFollowing() {
+        guard request?.card == nil, let target, let screen = NSScreen.screens.max(by: {
+            let a = Self.visibleArea($0).intersection(target.bounds), b = Self.visibleArea($1).intersection(target.bounds)
+            return a.width*a.height < b.width*b.height
+        }), screen != linkedScreen else { return }
+        displayLink?.invalidate(); linkedScreen = screen
+        displayLink = screen.displayLink(target:self,selector:#selector(followFrame(_:)))
+        let hz = Float(screen.maximumFramesPerSecond)
+        displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum:min(60,hz),maximum:hz,preferred:hz)
+        displayLink?.add(to:.main,forMode:.common)
+    }
+    @objc func followFrame(_ link: CADisplayLink) {
+        guard let target else { return }
+        let offsets = motions.mapValues { $0.offset(at:link.targetTimestamp,frame:link.targetTimestamp-link.timestamp) }
+        if offsets != contentOffsets { contentOffsets = offsets; followDirty = true }
+        guard let frame = Self.currentFrame(target), let delta = Self.movement(from:target.bounds,to:frame) else {
+            status?("The screen changed. Ask again to continue."); clear(); return
+        }
+        if delta != .zero {
+            windowDelta.x += delta.x; windowDelta.y += delta.y
+            self.target = DrawingWindow(pid:target.pid,windowID:target.windowID,windowFrame:[frame.minX,frame.minY,frame.width,frame.height])
+            hit = hit?.offsetBy(dx:delta.x,dy:delta.y)
+            if let panel = calloutPanel { panel.setFrameOrigin(CGPoint(x:panel.frame.minX+delta.x,y:panel.frame.minY-delta.y)) }
+            if let layout = calloutLayout { calloutLayout = (layout.card.offsetBy(dx:delta.x,dy:delta.y),layout.side) }
+            followDirty = true
+            linkFollowing()
+        }
+        if followDirty { followDirty = false; applyFollow() }
     }
     func tick() {
-        guard let r = request, let target else { return }
+        guard let r = request, target != nil else { return }
         hoverMarks()
-        if !r.teaching {
-            guard Self.current(target) else { status?("The screen changed. Ask again to continue."); clear(); return }
-            if Date() >= deadline { clear(); return }
+        if followNotify { followNotify = false; changed?() }
+        if following != followScrolling() { startFollowing() }
+        if let lostSince, Date().timeIntervalSince(lostSince) >= 4 {
+            status?("The screen changed. Ask again to continue."); clear(); return
         }
+        if !r.teaching && Date() >= deadline { clear(); return }
         let step = r.steps[index]
         if waiting, Date() >= ready, let element {
             if let value = readValue(element), let originalValue, !CFEqual(value,originalValue) { done() }
@@ -4227,6 +4738,7 @@ final class App: NSObject, WKScriptMessageHandler {
     // closes on a pause after 25 s (hard at 30 s) so each pass stays short. Final passes queue on whisperChain, in order.
     let whisperAudio = WhisperAudio()
     var whisperListen = false, whisperBusy = false, whisperReleasing = false, whisperAsk = 0, whisperSent = 0.0, whisperQueued = 0.0, whisperPrompt = ""
+    var whisperError: String?
     var whisperAsked = Date.distantPast, whisperVoice = Date.distantPast, whisperChain: Task<Void, Never>?
     // Settings → Speech model: Apple's SpeechTranscriber (Whisper runs outside Apple's speech service), or DictationTranscriber
     // for the session when this Mac's SpeechTranscriber can't serve the language (speechDictation, set by prepareSpeech).
@@ -4250,10 +4762,17 @@ final class App: NSObject, WKScriptMessageHandler {
         let language = choice == "auto" ? "en" : Prefs.uiLanguage
         Task { [weak self] in
             var locales = await SpeechTranscriber.supportedLocales
-            let dictation = !speechTranscriberServes(supportedSpeechLocale(locales, language: language), available: SpeechTranscriber.isAvailable,
+            let speechLocale = supportedSpeechLocale(locales, language: language)
+            var dictation = !speechTranscriberServes(speechLocale, available: SpeechTranscriber.isAvailable,
                                                      locales: locales + (await SpeechTranscriber.installedLocales))
+            if dictation || (language == "zh-Hans" && !Prefs.isSimplifiedChinese(speechLocale.identifier)) {
+                let dictationLocales = await DictationTranscriber.supportedLocales
+                if dictation || Prefs.isSimplifiedChinese(supportedSpeechLocale(dictationLocales, language: language).identifier) {
+                    locales = dictationLocales
+                    dictation = true
+                }
+            }
             if dictation {
-                locales = await DictationTranscriber.supportedLocales
                 NSLog("Speech: SpeechTranscriber can't serve \(language) on this Mac, using DictationTranscriber")
             }
             let locale = supportedSpeechLocale(locales, language: language)
@@ -4320,11 +4839,20 @@ final class App: NSObject, WKScriptMessageHandler {
     var screenFrames = NSScreen.screens.map(\.frame)   // last display layout; a change in it makes an on-screen drawing stale
     var selection: TextSelection?, replacement: String?, mode = "replace", warmSel = ""   // mode: replace · delete · draft
     var selectionID = 0, selectionPending = false, replacing = false
+    // Rewrite anywhere: atticus.py --rewrite-wait, warmed when text is highlighted at key-down; it answers the rewrite or hands back ("↪") for the normal ask.
+    var rewriteWarm: (p: Process, input: FileHandle, commit: String)?, rewriteSel = "", rewriteTask = "", rewriteFull = false, rewritePath = "full"
+    var rewritePreset: Int?, lastPreset: Int?, rewriteRetry = false, rewriteTries = 0, rewriteAvoid = "", askStarted = Date()
+    var rewriteMeta: (preset: Int?, path: String, secs: Double, chars: Int, acted: Bool)?   // counts only, for telemetry
+    var undo: (selection: TextSelection, range: CFRange, original: String, new: String, until: Date)?, undoID = 0
     var mine = Hands.userApp()?.localizedName ?? ""   // the app the user's in, never Atticus itself
     var userApp = Hands.userApp(), guardUntil = Date.distantPast, allowUntil = Date.distantPast, userSwitch = Date.distantPast
     var allowUserApp = false
     var hiddenAtStart = Set<pid_t>()   // re-activating the user's app does not cover an app that unhid itself (an empty desktop shows it)
-    func noteHidden() { hiddenAtStart = Set(NSWorkspace.shared.runningApplications.filter(\.isHidden).map(\.processIdentifier)) }
+    var runningAtStart = [NSRunningApplication]()
+    func noteHidden() {
+        runningAtStart = NSWorkspace.shared.runningApplications
+        hiddenAtStart = Set(runningAtStart.filter(\.isHidden).map(\.processIdentifier))
+    }
     let focusFile = (Prefs.path as NSString).deletingLastPathComponent + "/focus"   // atticus.py touches it when the user asked to see an app
     var focusFree: Bool { (try? FileManager.default.attributesOfItem(atPath: focusFile)[.modificationDate] as? Date).map { Date().timeIntervalSince($0) < 60 } ?? false }
     static func focusGuardActive(busy: Bool, recording: Bool, now: Date, until: Date, focusFree: Bool, workInFront: Bool = false) -> Bool {
@@ -4379,18 +4907,30 @@ final class App: NSObject, WKScriptMessageHandler {
     var hints: [String] {
         let config = (Prefs.path as NSString).deletingLastPathComponent
         let shortcuts = (try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: config + "/skills.json")))) as? [String: Any] ?? [:]
-        var seen = Set<String>()
-        var all = DictationData.words
-        all.append("Atticus")
+        var all = ["Atticus"]
         all.append(profileName(config + "/me.json"))
         all.append(contentsOf: shortcuts.keys.sorted())
+        if !whisperListen {
+            if let front = userApp?.localizedName { all.append(front) }
+            all += runningAtStart.compactMap { $0.activationPolicy == .regular ? $0.localizedName : nil }
+        }
         let appDirs = [NSHomeDirectory() + "/Applications", "/Applications", "/System/Applications", "/System/Applications/Utilities"]
         for dir in appDirs {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
             for name in names where name.hasSuffix(".app") { all.append(String(name.dropLast(4))) }
         }
-        let unique = all.filter { !$0.isEmpty && seen.insert($0).inserted }
-        return Array(unique.prefix(DictationData.words.count + 100))
+        return Self.uniqueHints(all, dictionary: DictationData.words, limit: 100)
+    }
+    static func uniqueHints(_ names: [String], dictionary: [String], limit: Int) -> [String] {
+        func normalized(_ name: String) -> String { name.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        var seen = Set(dictionary.map { normalized($0).lowercased() })
+        var result = dictionary
+        for raw in names {
+            let name = normalized(raw)
+            if !name.isEmpty && seen.insert(name.lowercased()).inserted { result.append(name) }
+            if result.count == dictionary.count + limit { break }
+        }
+        return result
     }
     var releasePending = false
     var cueSound: NSSound?, cueEnds = Date.distantPast
@@ -4677,6 +5217,7 @@ final class App: NSObject, WKScriptMessageHandler {
         drawing.status = { [weak self] words in self?.js("msg",words) }
         drawing.speechEnabled = { [weak self] in Prefs.bool("speak") && (self?.drawing.request?.guide == nil || self?.speechMuted != true && (self?.drawing.manual == true || self?.speechSentences.capped != true)) }
         drawing.sayArguments = { [weak self] words in self?.stopWake(); return readAloudArguments(readAloudText(words)) { self?.voiceQualityTip() } }
+        drawing.followScrolling = { Prefs.bool("drawingsFollowScrolling") && Prefs.str("screen") != "never" }
         drawing.autoSteps = { [weak self] in Prefs.str("guideSteps") != "next" && self?.voice == nil }   // never step past the sentence still being read aloud
         drawing.waited = { [weak self] in self?.speakNext() }
         drawing.inputCleared = { [weak self] in self?.clearPointContext() }
@@ -4885,6 +5426,7 @@ final class App: NSObject, WKScriptMessageHandler {
             }
             if let a = b["copy"] as? String, !a.isEmpty {
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(a, forType: .string); js("copied")
+                if a == replacement { rewriteOutcome("copied") }
             }
             if ["agentOpen","agentLater","agentConnect"].contains(where:{ b[$0] != nil }) { agentCard = ""; defaultKey(false) }
             if b["agentGone"] != nil { agentCard = ""; escape() }
@@ -4908,7 +5450,16 @@ final class App: NSObject, WKScriptMessageHandler {
             if b["updateBox"] != nil { hide(after: 0); Atticus.settings.open(tab: "box") }
             if b["updateReady"] != nil { hide(after: 0); Atticus.settings.open(tab: "general") }
             if b["replace"] != nil, !busy { applyReplacement() }
-            if b["retry"] != nil, !busy, !engine.isRunning { typed(text, keep: true) }
+            if b["undo"] != nil, !busy { undoReplacement() }
+            if b["retry"] != nil, !busy, !engine.isRunning {
+                rewriteOutcome("retried")
+                if rewritePath == "fast" { rewriteTries += 1; rewriteRetry = true; rewritePreset = lastPreset; rewriteAvoid = replacement ?? "" }   // once more on the quick path, unlike the last, then the work model
+                typed(text, keep: true)
+            }
+            if let n = b["rewritePreset"] as? Int, (0..<4).contains(n), !busy {   // a quick pick (Translate only fills the typing box)
+                if engine.isRunning { hush(keepReply: false, keepWarm: true) }
+                rewritePreset = n; typed(["Fix", "Shorter", "Friendlier", "Professional"][n], keep: true)
+            }
             if let choice = b["upgrade"] as? [String:String], let id = choice["id"], let action = choice["action"] {
                 if action == "keep", id == upgradeKeep, !meeting.running {
                     upgradeKeep = ""; if Prefs.str("client") == "claude" { Atticus.settings.apply("model", "opus") }   // Codex: Most capable is its high effort
@@ -5085,6 +5636,7 @@ final class App: NSObject, WKScriptMessageHandler {
     }
     func gone() {
         defaultKey(false)
+        unwarmRewrite()
         mini.reset()
         followTimer?.invalidate(); followTimer = nil
         if panel.isVisible, !pillOn { lastSpot = boxHome ?? NSPoint(x: panel.frame.minX, y: panel.frame.maxY) }
@@ -5318,12 +5870,15 @@ final class App: NSObject, WKScriptMessageHandler {
         guard selectionPending else { return }
         let front = voicePermissionTarget ?? NSWorkspace.shared.frontmostApplication
         DispatchQueue.global().async { [weak self] in
-            let selected = TextSelection.capture(front, enabled: true)
+            var long = false
+            let selected = TextSelection.capture(front, enabled: true, onLong: { long = true })
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.selectionID == id else { return }
                 self.selectionPending = false; self.selection = Prefs.bool("selection") ? selected : nil
-                if !self.quietFollowUp, let selection = self.selection { self.js("selected", selection.text) }
+                if !self.quietFollowUp, let selection = self.selection { self.js("selected", self.selectedArgs(selection)) }
+                else if !self.quietFollowUp && long && selected == nil { self.js("tooLong") }
                 if self.warm != nil && self.warmSel != self.selKey { self.unwarm(); self.warm = self.spawn() }
+                self.warmRewrite()
             }
         }
     }
@@ -5378,6 +5933,22 @@ final class App: NSObject, WKScriptMessageHandler {
         }
     }
 
+    // "Selected: …" plus the quick picks when the text can be replaced; the one-time hint rides along once.
+    func selectedArgs(_ s: TextSelection) -> [Any] {
+        let picks = !s.text.isEmpty && (s.editable || s.pastable), coach = picks && Prefs.bool("tips") && !Prefs.bool("rewriteCoached")
+        if coach { Prefs.set("rewriteCoached", true) }
+        return [s.text, picks, coach]
+    }
+
+    func warmRewrite() {
+        unwarmRewrite()
+        guard let s = selection, !s.text.isEmpty, s.editable || s.pastable else { return }
+        rewriteWarm = launch([:], ["--rewrite-wait"]); rewriteSel = s.text
+        let p = rewriteWarm?.p
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in if let self, p != nil, self.rewriteWarm?.p === p { self.unwarmRewrite() } }   // no ask in 20 s: Haiku waits for nothing
+    }
+    func unwarmRewrite() { rewriteWarm?.p.terminate(); rewriteWarm = nil }
+
     func start() { start(dictate: false) }
     func startDictation() { start(dictate: true) }
     func beginSpeechSegment(_ base: String, listeningID: Int) -> (feed: AsyncStream<AnalyzerInput>.Continuation, inputID: UUID, analyzer: SpeechAnalyzer, reading: Task<Void, Never>, segment: Int) {
@@ -5417,6 +5988,7 @@ final class App: NSObject, WKScriptMessageHandler {
     func speechPiece(_ piece: String, final: Bool, segment: Int, listeningID: Int) {
         guard self.listenID == listeningID, var part = speechText[segment] else { return }
         let piece = tidyHeard(piece)
+        if !final && !whisperListen && part.live == piece { return }   // a duplicate must not restart the pause timers
         if final { part.done += piece; part.live = "" } else { part.live = piece }
         speechText[segment] = part
         if activeSpeechSegment == segment { heard(stitchTranscript(part.base, part.done + part.live)) }
@@ -5477,18 +6049,30 @@ final class App: NSObject, WKScriptMessageHandler {
     func whisperFinal(_ listeningID: Int, then: @escaping (Bool) -> Void) {
         let pcm = whisperAudio.take(), segment = activeSpeechSegment, prompt = whisperPrompt, prev = whisperChain, secs = Double(pcm.count) / 16000
         whisperAsk += 1; whisperBusy = true; whisperQueued += secs
-        whisperChain = Task { [weak self] in
+        whisperChain = Task { @MainActor [weak self] in
             await prev?.value
-            let r = try? await Whisper.shared.transcribe(pcm, prompt: prompt)
-            await MainActor.run {
-                guard let self, self.listenID == listeningID else { return }   // cancelled, hushed or timed out meanwhile
-                self.whisperQueued -= secs
-                let live = self.speechText[segment]?.live ?? ""
-                let r = r.map { $0.count * 2 < live.count || $0.contains(",") && Whisper.echo($0, prompt: prompt) ? live : $0 }   // an empty or prompt-echo last pass keeps the words already shown; a lone app name said on purpose stays
-                if let r { self.speechPiece((self.speechText[segment]?.done.isEmpty ?? true) || r.isEmpty ? r : " " + r, final: true, segment: segment, listeningID: listeningID) }
-                else { self.speechFailed = true }
-                if r != nil && (!self.engine.isRunning || self.whisperReleasing) { self.speechTrace?.mark("final_text") }
-                then(r != nil)
+            guard !Task.isCancelled, self?.listenID == listeningID else { return }
+            do {
+                let decoded = try await Whisper.shared.transcribe(pcm, prompt: prompt)
+                guard let self, self.listenID == listeningID else { return }
+                let part = speechText[segment]
+                guard let result = Whisper.finalText(decoded, live: part?.live ?? "", prompt: prompt, earlier: !text.isEmpty, pcm: pcm) else {
+                    NSLog("Whisper unconfirmed final: %ld samples, %ld characters", pcm.count, decoded.count)
+                    throw Whisper.Failed(pcm.isEmpty ? "No microphone audio. Check your input." : "Whisper didn’t catch that. Try again.")
+                }
+                whisperQueued -= secs
+                if !result.isEmpty {
+                    speechPiece(part?.done.isEmpty == false ? " " + result : result, final: true, segment: segment, listeningID: listeningID)
+                }
+                if !engine.isRunning || whisperReleasing { speechTrace?.mark("final_text") }
+                then(true)
+            } catch {
+                guard let self, self.listenID == listeningID else { return }
+                whisperQueued -= secs
+                speechFailed = true
+                whisperError = (error as? Whisper.Failed)?.errorDescription ?? "Whisper lost the connection. Try again."
+                NSLog("Whisper final failed: %@ %ld", (error as NSError).domain, (error as NSError).code)
+                then(false)
             }
         }
     }
@@ -5608,6 +6192,7 @@ final class App: NSObject, WKScriptMessageHandler {
         if !quiet { quietAudio.begin(Prefs.bool("quietAudio"), level: Float32(Prefs.num("quietLevel"))) }
         listenID += 1; let listeningID = listenID; began = Date()   // key-down until the mic is ready; a release in that gap is a tap
         speechInputs = SpeechInputs(); speechText = [:]; speechSegment = 0; nextSpeechRollover = 50
+        whisperChain?.cancel(); whisperChain = nil; whisperError = nil; whisperAsked = .distantPast
         whisperListen = whisper; whisperBusy = false; whisperReleasing = false; whisperAsk += 1; whisperQueued = 0; whisperVoice = .distantPast; whisperAudio.reset()
         if whisper {
             feed = nil; speechInputID = nil; analyzer = nil; reading = nil
@@ -5624,12 +6209,14 @@ final class App: NSObject, WKScriptMessageHandler {
         let onBuffer: (AVAudioPCMBuffer) -> Void = { [weak self] buf in
             if trace?.mark("first_buffer") == true { NSLog("Speech buffer frames=%u rate=%.0f", buf.frameLength, buf.format.sampleRate) }
             if buf.format != want, convFrom != buf.format { conv = AVAudioConverter(from: buf.format, to: want); convFrom = buf.format }
-            if buf.format != want, let conv, let out = AVAudioPCMBuffer(pcmFormat: want, frameCapacity: AVAudioFrameCount(Double(buf.frameLength) * want.sampleRate / buf.format.sampleRate) + 1) {
+            if buf.format != want {
+                guard let conv, let out = AVAudioPCMBuffer(pcmFormat: want, frameCapacity: AVAudioFrameCount(Double(buf.frameLength) * want.sampleRate / buf.format.sampleRate) + 1) else { return }
                 var given = false
-                conv.convert(to: out, error: nil) { _, status in
+                let converted = conv.convert(to: out, error: nil) { _, status in
                     if given { status.pointee = .noDataNow; return nil }
                     given = true; status.pointee = .haveData; return buf
                 }
+                guard converted != .error, out.frameLength > 0 else { return }
                 if whisper { pcm.append(out) } else { self?.speechInputs?.yield(AnalyzerInput(buffer: out)) }
             } else {
                 if whisper { pcm.append(buf) } else { self?.speechInputs?.yield(AnalyzerInput(buffer: buf)) }
@@ -5645,13 +6232,15 @@ final class App: NSObject, WKScriptMessageHandler {
         trace?.mark("mic_requested")
         engine.start(device, sampleRate: want.sampleRate, onBuffer, trace: trace) { [weak self] result in
             guard let self, listenID == listeningID else { return }
-            if case .failure(let error) = result { telemetry(["error", "native", "mic_start"]); if replying { stopOfferInput() } else { hush() }; js("msg", "Mic error: \(error.localizedDescription)"); hide(after: 3); return }
+            if case .failure(let error) = result { telemetry(["error", "native", "mic_start"]); if replying { stopOfferInput() } else { hush() }; js("msg", MenuBar.localized("Mic error: %@", error.localizedDescription)); hide(after: 3); return }
             began = Date()   // measure the limit from when the mic is ready
             Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] t in
                 guard let self, listenID == listeningID, engine.isRunning, !whisperReleasing else { return t.invalidate() }
                 sampleTalkPointer()
                 let f = (dictating ? dictateHotkey() : hotkey()).flags, held = Date().timeIntervalSince(began)
-                if clickTalk && text.isEmpty && held > 8 { t.invalidate(); if quietFollowUp { hush(); fadeIdleHandsFree(); return }; if offerText != nil { stopOfferInput(); return }; hush(); js("stopped", ""); return hide(after: 3) }   // nothing said: stop the mic quietly
+                if whisper && clickTalk && text.isEmpty && held > 8 && !quietFollowUp {
+                    if Date().timeIntervalSince(whisperVoice) >= 1.3 { t.invalidate(); return stop() }
+                } else if clickTalk && text.isEmpty && held > 8 { t.invalidate(); if quietFollowUp { hush(); fadeIdleHandsFree(); return }; if offerText != nil { stopOfferInput(); return }; hush(); js("stopped", ""); return hide(after: 3) }   // nothing said: stop the mic quietly
                 if whisper && clickTalk && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && Date().timeIntervalSince(whisperVoice) >= 1.3 { t.invalidate(); return stop() }   // heard() is too late for the 1.3 s pause
                 if whisper { whisperTick(listeningID) }
                 else if dictating && held >= nextSpeechRollover { nextSpeechRollover += 50; rolloverSpeech(listeningID: listeningID) }
@@ -5731,6 +6320,7 @@ final class App: NSObject, WKScriptMessageHandler {
 
     func startAhead() {
         if drawing.hasInput || pointContext != nil || talkMoved { return }   // the marked crop belongs to the confirmed request, not a discarded speculative start
+        if rewriteWarm != nil { return }   // highlighted text: the confirmed words pick the quick rewrite or the full ask (shortcut: no early start for other asks about a selection; route speculative words through --rewrite-wait if they feel slow)
         if engine.isRunning && selectionPending {
             let item = DispatchWorkItem { [weak self] in self?.startAhead() }; aheadItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item); return
@@ -5781,7 +6371,7 @@ final class App: NSObject, WKScriptMessageHandler {
     }
 
     func stop() {
-        guard engine.isRunning, !whisperReleasing, !releasePending, !clickTalk || text.isEmpty == false else { return }
+        guard engine.isRunning, !whisperReleasing, !releasePending, !clickTalk || whisperListen || text.isEmpty == false else { return }
         releasePending = true
         sampleTalkPointer(); talkReleased = true; talkPen.stop(fade:true)
         let inputs = speechInputs
@@ -5814,11 +6404,23 @@ final class App: NSObject, WKScriptMessageHandler {
             guard let self, g == stops else { return }
             js("tail", false)
             stops += 1; listenID += 1; pause?.cancel()
-            if confirmed || dictating && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { dictating ? finishDictation() : finish() }
+            if confirmed || dictating && !whisperListen && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { dictating ? finishDictation() : finish() }
             else {
-                if let old = offerText { let partial = text; text = old; offerText = nil; busy = proc?.isRunning == true; picking ? js("pickHear") : js("draft", partial); return }   // a drawing reply has no worker; a card's keeps waiting
-                if dictating { hush(); cue("soundStop"); return hide(after: 0.2) }
-                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { hush(); js("msg", ""); return hide(after: 3) }   // nothing to review
+                if let old = offerText {
+                    let partial = text; text = old; offerText = nil; busy = proc?.isRunning == true
+                    picking ? js("pickHear") : js("draft", partial)
+                    if let whisperError { js("line", "· " + whisperError) }
+                    return
+                }
+                if dictating {
+                    let partial = text
+                    hush(); cue("soundStop")
+                    guard let whisperError else { return hide(after: 0.2) }
+                    js("dictated", ["text": whisperError, "words": partial])
+                    return hide(after: partial.isEmpty ? 4 : 12)
+                }
+                if let whisperError, text.isEmpty { hush(); js("msg", whisperError); return hide(after: 4) }
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { hush(); js("msg", ""); return hide(after: 3) }
                 review("Couldn’t confirm your words. Check them and press Return.")
             }
         }
@@ -5828,9 +6430,24 @@ final class App: NSObject, WKScriptMessageHandler {
                 guard let self, self.listenID == id else { return }
                 self.whisperFinal(id) { [weak self] ok in once(ok && self?.speechFailed == false) }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                guard let self, g == stops else { return }
-                once(false)
+            Task { @MainActor [weak self] in
+                let startup = Whisper.shared.startup
+                var loading = startup
+                // A failed live request can retire the server before the drained final starts its own.
+                for attempt in 0...1 {
+                    _ = await loading?.value
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    guard let self, g == stops, listenID == id else { return }
+                    if attempt == 0, let current = Whisper.shared.startup, current != startup {
+                        loading = current
+                        continue
+                    }
+                    NSLog("Whisper final timed out")
+                    whisperChain?.cancel()
+                    if let startup { Whisper.shared.stop(ifCurrent: startup) }
+                    whisperError = "Whisper timed out. Try again."
+                    return once(false)
+                }
             }
             return
         }
@@ -5856,16 +6473,50 @@ final class App: NSObject, WKScriptMessageHandler {
     // Replace / Delete / Insert: the text goes to the saved selection, or for a draft to the saved cursor.
     func applyReplacement() {
         guard let draft = replacement, !replacing else { return }
-        guard Prefs.bool("selection"), let selection, mode != "draft" || selection.caret else { js("replaced", false); return }
-        replacing = true; let id = selectionID
-        selection.apply(mode == "delete" ? "" : draft, valid: { [weak self] in
+        guard Prefs.bool("selection"), let selection, mode != "draft" || selection.caret else { js("replaced", false); rewriteOutcome("failed"); return }
+        replacing = true; let id = selectionID, mode = mode
+        var receipt = ""
+        selection.apply(mode == "delete" ? "" : draft, receipt: { receipt = $0 }, valid: { [weak self] in
             self?.selectionID == id && self?.replacing == true && Prefs.bool("selection") && !Prefs.bool("paused")
         }) { [weak self] ok in
             guard let self, selectionID == id else { return }
             replacing = false
             if ok { replacement = nil; self.selection = nil }
-            js("replaced", ok)
+            // Undo needs the spot the new text took: an Accessibility range whose landing was read back. A paste-only field gets ⌘Z instead.
+            let undoable = ok && mode == "replace" && receipt == "verified" && selection.range != nil
+            if undoable, let r = selection.range {
+                undoID += 1; undo = (selection, CFRange(location: r.location, length: (draft as NSString).length), selection.text, draft, Date().addingTimeInterval(60))
+            }
+            let note: Any = mode == "replace" ? [ok, undoable] : ok
+            js("replaced", note)
+            rewriteOutcome(ok ? "replaced" : "failed")
         }
+    }
+
+    // Undo a verified Replace: select where the new text landed, check it is still exactly that text, then write the original back.
+    func undoReplacement() {
+        guard let u = undo, Date() < u.until, !replacing else { undo = nil; js("undone", false); return }
+        undo = nil; undoID += 1
+        let id = undoID, s = u.selection
+        var range = u.range
+        let landed = TextSelection(element: s.element, focus: s.focus, app: s.app, text: u.new, range: u.range)
+        guard let value = AXValueCreate(.cfRange, &range), !s.app.isTerminated,
+              AXUIElementSetAttributeValue(s.element, kAXSelectedTextRangeAttribute as CFString, value) == .success,
+              landed.selectionMatches() else { js("undone", false); return }   // edited since: never overwrite the user's text
+        replacing = true
+        landed.apply(u.original, valid: { [weak self] in self?.undoID == id && self?.replacing == true && Prefs.bool("selection") && !Prefs.bool("paused") }) { [weak self] ok in
+            guard let self, undoID == id else { return }
+            replacing = false
+            js("undone", ok)
+            if ok { rewriteOutcome("undone") }
+        }
+    }
+
+    // Rewrite anywhere counts: which pick, which path, what happened, how long and how much text. Never the text itself.
+    func rewriteOutcome(_ outcome: String) {
+        guard let m = rewriteMeta, outcome != "dismissed" || !m.acted else { return }
+        telemetry(["rewrite", m.preset.map(String.init) ?? "custom", m.path, outcome, String(format: "%.1f", m.secs), String(m.chars)])
+        rewriteMeta = ["replaced", "copied"].contains(outcome) ? (m.preset, m.path, m.secs, m.chars, true) : nil   // kept for a later Replace or Undo
     }
 
     var correctionTimer: Timer?, learnedWord: String?, dictationAppName = "App", dictateSeconds = 0.0, lastDictation: String?
@@ -5922,7 +6573,8 @@ final class App: NSObject, WKScriptMessageHandler {
     // "Ideas when I'm away": after a day with no ask, one line grows out of the orb, at most once a day; a click puts it in the box.
     static let ideas = ["Need to research something? Just ask.", "Want me to tidy these windows?", "Got an email to write?", "Turn a photo into a PNG?",
                         "Want a quick summary of this page?", "Need a reminder for later?", "Stuck on a formula? I can explain it.", "Looking for a file? I can find it.",
-                        "Planning a trip? I can compare options.", "Want some music on?", "Got a long text to shorten?", "Need a word that fits better?"]
+                        "Planning a trip? I can compare options.", "Want some music on?", "Got a long text to shorten?", "Need a word that fits better?",
+                        "Highlight text, then ask me to rewrite it."]   // the brief's wording runs past the 45-character line
     static func ideaDue(now: Date, lastAsk: Date, lastShown: Date, on: Bool) -> Bool {
         on && now.timeIntervalSince(lastAsk) >= 86400 && now.timeIntervalSince(lastShown) >= 86400
     }
@@ -6257,9 +6909,9 @@ final class App: NSObject, WKScriptMessageHandler {
     }
     func dropSpare() { spare?.p.terminate(); spare = nil }
 
-    func launch(_ env: [String: String]) -> (p: Process, input: FileHandle, commit: String)? {
+    func launch(_ env: [String: String], _ args: [String] = ["--wait"]) -> (p: Process, input: FileHandle, commit: String)? {   // --rewrite-wait speaks the same lines
         let commit = NSTemporaryDirectory() + "atticus-commit-" + UUID().uuidString
-        let p = py(["--wait"], env.merging(["ATTICUS_UI": "1", "ATTICUS_COMMIT": commit, "ATTICUS_FOCUS_GUARD": "1"]) { $1 })
+        let p = py(args, env.merging(["ATTICUS_UI": "1", "ATTICUS_COMMIT": commit, "ATTICUS_FOCUS_GUARD": "1"]) { $1 })
         let pipe = Pipe(), inp = Pipe(); p.standardOutput = pipe; p.standardInput = inp
         fcntl(inp.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)   // a worker can exit before we write; let the catch handle EPIPE
         var buffer = Data(), guided = false   // guided: this ask put a guide on screen, whose callouts carry the explanation
@@ -6336,13 +6988,21 @@ final class App: NSObject, WKScriptMessageHandler {
                         }
                         continue
                     }
+                    if line.hasPrefix("↪ ") {   // --rewrite-wait: not a rewrite, or nothing usable in time; the normal ask runs as if it had gone there first
+                        let started = self.askStarted
+                        self.rewritePath = line == "↪ fallback" ? "fallback" : "full"; self.rewriteFull = true; self.proc = nil
+                        self.run(self.rewriteTask); self.askStarted = started; continue
+                    }
                     if line.hasPrefix("↺ ") {
                         guard let j = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(2).utf8)) as? [String: Any], let draft = j["t"] as? String else { continue }
                         let now = j["mode"] as? String == "insert"   // the user asked to put it in: no Insert click needed
                         self.replacement = draft; self.mode = now ? "draft" : j["mode"] as? String ?? "replace"; self.pinned = true
                         let target = self.selection.map { ($0.editable || $0.pastable) && (self.mode != "draft" || $0.caret) } ?? false
-                        self.js("rewrite", [draft, self.mode, target])
+                        let preset = j["preset"] as? Int, swap = self.mode == "replace"
+                        if swap { self.rewriteMeta = (preset, self.rewritePath, Date().timeIntervalSince(self.askStarted), self.selection?.text.count ?? 0, false) }
+                        self.js("rewrite", [draft, self.mode, target, swap ? self.selection?.text ?? "" : "", preset ?? -1])   // the source and pick: the card's diff
                         if self.mode == "draft" && target && (now || Prefs.str("draftInsert") == "auto") { self.applyReplacement() }
+                        if swap && target && self.rewritePath == "fast" && Prefs.bool("rewriteAuto") { self.applyReplacement() }   // Replace right away
                         continue
                     }
                     if line == "♬!" { if !self.speechMuted { self.shush(); self.speechMuted = false }; continue }
@@ -6409,6 +7069,25 @@ final class App: NSObject, WKScriptMessageHandler {
         if point != nil { js("point", false) }   // the mark went with this ask (its picture is in the bubble): the chip must not wait for the next one
         drawing.clearInput(); drawing.deselect(); mini.reset(); if !busy && !engine.isRunning { noteHidden() }; busy = true; agentMoveFile = ""; answer = ""; showAgent = ""; try? FileManager.default.removeItem(atPath: focusFile)
         if !speculative { js("think"); js("line", "· Waiting for the answer…") }
+        let preset = rewritePreset, retry = rewriteRetry, full = rewriteFull
+        rewritePreset = nil; rewriteRetry = false; rewriteFull = false
+        if !speculative && !full {
+            askStarted = Date(); undo = nil; rewriteOutcome("dismissed"); rewriteMeta = nil; lastPreset = preset; rewritePath = "full"
+            if !retry { rewriteTries = 0 }
+        }
+        // Highlighted text: the warm --rewrite-wait worker decides. A rewrite comes back in about a second; anything else hands back ("↪").
+        if !speculative, !full, rewriteTries < 2, remaining == nil, point == nil, drawn == nil, talkPath.isEmpty, let s = selection, !s.text.isEmpty, s.editable || s.pastable {   // a second Try again: the work model
+            if (preset != nil || retry) && (rewriteWarm?.p.isRunning != true || rewriteSel != s.text) { warmRewrite() }   // a pick or Try again: worth a cold start
+            if let w = rewriteWarm, w.p.isRunning, rewriteSel == s.text {
+                rewriteWarm = nil; proc = w.p; rewriteTask = t; rewritePath = "fast"
+                speechSentences = SpeechSentences(); speechMuted = false; spokenSoFar = ""; drawQueued = ("", 0); pendingDrawings.removeAll(); voiceTimed = false   // what spawn() resets for an ask: a pick or Try again starts this worker cold
+                do {
+                    var data = try JSONSerialization.data(withJSONObject: ["task": t, "selection": s.text, "preset": preset ?? -1, "avoid": retry ? rewriteAvoid : ""] as [String: Any]); data.append(10)
+                    try w.input.write(contentsOf: data); try w.input.close()
+                    return
+                } catch { proc = nil; w.p.terminate(); rewritePath = "fallback" }
+            }
+        }
         if let w = warm, !w.p.isRunning { try? w.input.close(); warm = nil }
         if warm != nil && warmSel != selKey { unwarm() }   // spawned before the selection changed
         guard let w = warm ?? spawn() else {
@@ -7869,12 +8548,15 @@ final class MenuBar: NSObject, NSMenuDelegate {
               let data = String(source[begin.upperBound..<end.lowerBound]).data(using: .utf8) else { return [:] }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: [String: String]] ?? [:]
     }()
-    func title(_ text: String) -> String { Self.translations[Prefs.uiLanguage]?[text] ?? text }
+    static func localized(_ text: String, _ arguments: CVarArg...) -> String {
+        let translation = translations[Prefs.uiLanguage]?[text] ?? text
+        return arguments.isEmpty ? translation : String(format: translation, arguments: arguments)
+    }
     func menuNeedsUpdate(_ m: NSMenu) {
         m.removeAllItems()
         let keys = Prefs.str("hotkeyLabel")
-        let hint = Prefs.str("talkMode") == "toggle" ? "Press \(keys) to talk · again to send" : "Hold \(keys) and talk"
-        let head = NSMenuItem(title: Prefs.bool("paused") ? title("Atticus is paused") : hint, action: nil, keyEquivalent: "")
+        let hint = Prefs.str("talkMode") == "toggle" ? "Press %@ to talk · again to send" : "Hold %@ and talk"
+        let head = NSMenuItem(title: Prefs.bool("paused") ? Self.localized("Atticus is paused") : Self.localized(hint, keys), action: nil, keyEquivalent: "")
         head.attributedTitle = NSAttributedString(string: head.title, attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor])
         head.isEnabled = false; m.addItem(head)
         let u = NSMenuItem(title: today(), action: nil, keyEquivalent: "")
@@ -7882,7 +8564,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         u.isEnabled = false; m.addItem(u)
         m.addItem(.separator())
         add(m, "Ask Atticus", #selector(ask), "", "waveform")
-        add(m, agentsUI.count > 0 ? "Agents · \(agentsUI.count) running…" : "Agents…", #selector(openAgents), "", "person.2")
+        add(m, agentsUI.count > 0 ? Self.localized("Agents · %@ running…", String(agentsUI.count)) : "Agents…", #selector(openAgents), "", "person.2")
         if agentsUI.hasLive || agentsUI.lingering { add(m, Prefs.bool("agentsHidden") ? "Show Agent Shelf" : "Hide Agent Shelf", #selector(hideAgents), "", Prefs.bool("agentsHidden") ? "eye" : "eye.slash") }
         add(m, "Dictation History…", #selector(dictationHistory), "", "clock.arrow.circlepath")
         if pasteHotkeyRegistered && (app.lastDictation ?? DictationData.archive.history.first?.text) != nil {
@@ -7892,7 +8574,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         add(m, Prefs.bool("paused") ? "Resume Atticus" : "Pause Atticus", #selector(pause), "", Prefs.bool("paused") ? "play.fill" : "pause.fill")
         m.addItem(.separator())
         add(m, "Settings…", #selector(openSettings), ",", "gearshape")
-        let help = NSMenu(title: title("Help & Feedback"))
+        let help = NSMenu(title: Self.localized("Help & Feedback"))
         add(help, "Setup & Permissions…", #selector(openSetup), "", "checkmark.shield")
         add(help, "Report Feedback…", #selector(reportFeedback), "", "bubble.left")
         add(help, "Leave a Tip…", #selector(tipJar), "", "heart")
@@ -7902,7 +8584,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         add(m, "Quit Atticus", #selector(quit), "q", "power")
     }
     @discardableResult func add(_ m: NSMenu, _ t: String, _ a: Selector?, _ k: String, _ symbol: String) -> NSMenuItem {
-        let i = NSMenuItem(title: title(t), action: a, keyEquivalent: k); i.target = self
+        let i = NSMenuItem(title: Self.localized(t), action: a, keyEquivalent: k); i.target = self
         i.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 13, weight: .regular))   // a point size keeps wide symbols' shape
         #if compiler(>=6.4)   // Swift 6.4 ships with the macOS 27 SDK; older SDKs lack preferredImageVisibility
         if #available(macOS 27.0, *) { i.preferredImageVisibility = .visible }   // macOS 27 hides menu symbols by default
@@ -7925,7 +8607,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
             return total + ((row["cost"] as? NSNumber)?.doubleValue ?? 0)   // shortcut: legacy states use creation day; exact daily counters start with this version
         }
         let lower = rows.contains { $0["usd"] is NSNull } ? "≥" : ""
-        return "Today: \(lower)\(String(format: "$%.2f", askUSD + agentUSD)) · asks \(String(format: "$%.2f", askUSD)) · agents \(String(format: "$%.2f", agentUSD))"
+        return Self.localized("Today: %@ · asks %@ · agents %@", lower + String(format: "$%.2f", askUSD + agentUSD),
+                              String(format: "$%.2f", askUSD), String(format: "$%.2f", agentUSD))
     }
     @objc func toggleMeeting() { meeting.running ? meeting.stop() : meeting.open() }
     @objc func ask() { if meeting.running { return meeting.focus() }; app.clickTalk = true; app.start(); if !app.engine.isRunning { app.clickTalk = false } }   // the same box as the shortcut, like its mic button
@@ -8260,8 +8943,7 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
 
     func meetings(_ data: [String: Any], _ done: (([String: Any]) -> Void)? = nil) {
         if data["action"] as? String == "delete" {
-            let alert = NSAlert(); alert.messageText = "Delete this meeting?"; alert.informativeText = "Its transcript, notes and recap will be removed from this Mac."; alert.addButton(withTitle: "Delete"); alert.addButton(withTitle: "Cancel"); applySharing(alert.window)
-            guard alert.runModal() == .alertFirstButtonReturn else { done?([:]); return }
+            guard confirm("Delete this meeting?", "Its transcript, notes and recap will be removed from this Mac.", "Delete") else { done?([:]); return }
         }
         DispatchQueue.global().async { [weak self] in
             let p = py(["--meetings"]), input = Pipe(), output = Pipe(); p.standardInput = input; p.standardOutput = output
@@ -8316,7 +8998,11 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
         if k == "meetingSave", v as? Bool == false, Prefs.bool("meetingSave") {
             guard Prefs.set(k, false) else { push(); send("notice", ["text": "Couldn’t save that change, so the old setting is back."]); return }
             meeting.savingChanged(false); push()
-            let alert = NSAlert(); alert.messageText = "Keep your saved meetings?"; alert.informativeText = "New transcripts will no longer be saved. You can keep or delete the meetings already on this Mac."; alert.addButton(withTitle: "Keep Meetings"); alert.addButton(withTitle: "Delete All Meetings"); applySharing(alert.window)
+            let alert = NSAlert()
+            alert.messageText = MenuBar.localized("Keep your saved meetings?")
+            alert.informativeText = MenuBar.localized("New transcripts will no longer be saved. You can keep or delete the meetings already on this Mac.")
+            alert.addButton(withTitle: MenuBar.localized("Keep Meetings"))
+            alert.addButton(withTitle: MenuBar.localized("Delete All Meetings")); applySharing(alert.window)
             if alert.runModal() == .alertSecondButtonReturn { meetings(["action": "clear"]) }
             return
         }
@@ -8375,7 +9061,11 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) { if let b = m.body as? [String: Any] { handle(b) } }
 
     func confirm(_ title: String, _ detail: String, _ button: String) -> Bool {
-        let alert = NSAlert(); alert.messageText = title; alert.informativeText = detail; alert.addButton(withTitle: button); alert.addButton(withTitle: "Cancel"); applySharing(alert.window)
+        let alert = NSAlert()
+        alert.messageText = MenuBar.localized(title)
+        alert.informativeText = MenuBar.localized(detail)
+        alert.addButton(withTitle: MenuBar.localized(button))
+        alert.addButton(withTitle: MenuBar.localized("Cancel")); applySharing(alert.window)
         return alert.runModal() == .alertFirstButtonReturn
     }
 
@@ -8486,7 +9176,8 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
             case "drop":
                 guard let id = b["id"] as? String else { return }; args.append(id)
             case "forget-source":
-                guard let source = b["source"] as? String, confirm("Forget everything from \(source)?", "These details are removed from About you. This can’t be undone.", "Forget") else { return }; args.append(source)
+                guard let source = b["source"] as? String,
+                      confirm(MenuBar.localized("Forget everything from %@?", source), "These details are removed from About you. This can’t be undone.", "Forget") else { return }; args.append(source)
             default: return
             }
             DispatchQueue.global().async { [weak self] in self?.helper(args); DispatchQueue.main.async { self?.refresh() } }
